@@ -19,13 +19,15 @@ const SUGGESTED: Pick<PrivateBoard, "emoji" | "title" | "kind">[] = [
   { emoji: "🎁", title: "Gift ideas", kind: "gifts" },
   { emoji: "📝", title: "Notes", kind: "note" },
   { emoji: "💼", title: "Work", kind: "work" },
+  { emoji: "📈", title: "Portfolio", kind: "portfolio" },
 ];
 
 type Draft = Pick<PrivateBoard, "emoji" | "title" | "kind">;
 
 // My own corner: tiles of to-dos, notes and ideas (Christmas presents…) that
 // nobody else in the family sees. Not read by the Claude connector either,
-// except the Work tile's space (/work), through my own connector link only.
+// except the Work and Portfolio spaces (/work, /portfolio), through my own
+// connector link only.
 export function PrivateSpace() {
   const { supabase, t } = useFamily();
   const toast = useToast();
@@ -63,7 +65,7 @@ export function PrivateSpace() {
     const { data } = await supabase.from("private_boards").insert({ ...d, title, position }).select().single();
     setCreating(null);
     await load();
-    if (data?.kind === "work") router.push("/work");
+    if (data?.kind === "work" || data?.kind === "portfolio") router.push(`/${data.kind}`);
     else if (data) setOpenId(data.id);
   }
 
@@ -82,7 +84,7 @@ export function PrivateSpace() {
   // A locked tile asks for the code first (when a code is set).
   const isLocked = (b: PrivateBoard) => b.locked && pin.hasPin === true;
   function openTile(b: PrivateBoard) {
-    const go = () => (b.kind === "work" ? router.push("/work") : setOpenId(b.id));
+    const go = () => (b.kind === "work" || b.kind === "portfolio" ? router.push(`/${b.kind}`) : setOpenId(b.id));
     if (isLocked(b) && !pin.open) setAsking(() => go);
     else go();
   }
@@ -93,12 +95,12 @@ export function PrivateSpace() {
   }
 
   // A suggestion goes away once I have that tile, whatever language it was
-  // made in ("Boulot" made in French still counts as Work in English). Work
-  // and gift tiles are recognised by their kind, lists and notes by name.
+  // made in ("Boulot" made in French still counts as Work in English). Work,
+  // gift and portfolio tiles are recognised by their kind, lists and notes by name.
   const unused = SUGGESTED.filter(
     (s) =>
       !boards?.some((b) =>
-        s.kind === "work" || s.kind === "gifts"
+        s.kind === "work" || s.kind === "gifts" || s.kind === "portfolio"
           ? b.kind === s.kind
           : LOCALES.some((l) => translator(l.id)(s.title).toLowerCase() === b.title.trim().toLowerCase()),
       ),
@@ -124,7 +126,8 @@ export function PrivateSpace() {
           {boards.map((b, n) => {
             const tint = TINTS[n % TINTS.length];
             // No preview of the content: someone may be looking over my shoulder.
-            const left = b.kind === "work" ? workOpen : items.filter((i) => i.board_id === b.id && !i.done).length;
+            // The portfolio shows no number at all: amounts are nobody's business.
+            const left = b.kind === "work" ? workOpen : b.kind === "portfolio" ? 0 : items.filter((i) => i.board_id === b.id && !i.done).length;
             return (
               <button
                 key={b.id}

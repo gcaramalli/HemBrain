@@ -1,4 +1,4 @@
-import { createLucideIcon, Clapperboard, Wallet, Apple, Earth, Gauge, Lightbulb, SlidersHorizontal, Baby, Backpack, Bell, Brain, BriefcaseBusiness, FileText, CalendarDays, ChartColumn, ChefHat, CookingPot, ListChecks, Lock, Moon, Receipt, Settings, Shirt, ShoppingCart, UserRound, Utensils, type LucideIcon } from "lucide-react";
+import { createLucideIcon, ChartLine, Clapperboard, Wallet, Apple, Earth, Gauge, Lightbulb, SlidersHorizontal, Baby, Backpack, Bell, Brain, BriefcaseBusiness, FileText, CalendarDays, ChartColumn, ChefHat, CookingPot, ListChecks, Lock, Moon, Receipt, Settings, Shirt, ShoppingCart, UserRound, Utensils, type LucideIcon } from "lucide-react";
 
 // Hembrain's own mark as a line icon (the Home tab): the house that is also a
 // speech bubble, with the three dots (the family, and Claude thinking).
@@ -33,6 +33,7 @@ export const MODULES = {
   me: { color: "#e07ab4", Icon: UserRound },
   private: { color: "#e07ab4", Icon: Lock },
   work: { color: "#c98a4b", Icon: BriefcaseBusiness },
+  portfolio: { color: "#3f9f8f", Icon: ChartLine },
   profile: { color: "#5b8def", Icon: UserRound },
   connections: { color: "#2fc2b0", Icon: Bell },
   family: { color: "#7d8cf2", Icon: Settings },

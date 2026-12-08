@@ -19,6 +19,8 @@
   --pill: #ffffff;
   /* Countries nobody has been to yet (Travels map). */
   --map-land: #dedad1;
+  /* Portfolio value line (validated against the surface, light and dark). */
+  --chart-value: #00897a;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -37,6 +39,7 @@
     --edge: transparent;
     --pill: #33405a;
     --map-land: #2c3749;
+    --chart-value: #22a892;
   }
 }
 

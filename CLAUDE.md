@@ -8,7 +8,7 @@ next steps in `ROADMAP.md`.
 Next.js 16 + Supabase. All data lives in Supabase Postgres; every table is scoped by `family_id` and
 protected by RLS (`private.my_family_id()`, in a schema the API does not expose).
 
-Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, to apply). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
+Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, to apply; 0037 = share portfolio, to apply). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
 
 ## Adding things for the family
 
@@ -116,6 +116,14 @@ Rules of thumb:
   stay visible `HISTORY_DAYS` (60) for recaps, people and projects carry `notes` (who owns what) for routing. `priority` puts an item first everywhere; the Me tab of /work = priorities, my own to-dos (`kind` todo), unsorted, waiting on others, and the tab switches (`profiles.work_hidden_tabs` hides People / Projects / Meetings, data kept). Delete a person / project / meeting from the bottom of its sheet (items stay, unsorted). Owner-only RLS like `private_boards`. The one private part the connector reaches
   (`get_work` / `add_work_items` / `update_work_item` / `set_work_entry`), always filtered by the token owner's `profile_id`
   and refused for the legacy family token.
+- `portfolio_transactions` / `portfolio_prices` (0037) — the private **Portfolio** space (`/portfolio`, opened from a
+  `portfolio` tile in Me): buy / sell / dividend / deposit / withdrawal / fee, `amount` = cash moved in SEK, always positive
+  (buy = paid with courtage, sell = received after it), `price` in the share's own `currency`; prices = one quote per
+  `symbol` and day with `fx` to SEK. Holdings, average cost (genomsnittsmetoden), realised gains, dividends and the value
+  over time are computed in `src/lib/portfolio.ts`, never stored. Tabs Holdings / Evolution / Transactions; a tile shows
+  no amount. Owner-only RLS like work; connector `get_portfolio` / `add_transactions` (also a broker export such as
+  Avanza's CSV, duplicates skipped) / `update_prices` (Claude looks the closes up on the web) / `update_transaction`,
+  filtered by the token owner's `profile_id`. No broker API: Avanza has no official one.
 - `digests` — the weekly news email (`docs/weekly-digest.md`): a Claude Code routine writes a draft every Sunday from the
   week's merged PRs (`subject` / `body` / `nudge` as `{en, fr, sv}` jsonb, light markdown rendered by `src/lib/digest-format.ts`),
   a super admin reads, edits, tests and sends it in Hembrain admin → News (`/stats/digest`, `/api/digest/send`, Resend batch
