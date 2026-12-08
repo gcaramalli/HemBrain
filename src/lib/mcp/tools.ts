@@ -17,6 +17,7 @@ import { avgClock, minutesBetween, nightDay, sleepDays, sleepState } from "@/lib
 import { CLOTHES_CATEGORIES, CLOTHES_CATEGORY_IDS, coldSeason, missingEssentials, probablyTooSmall } from "@/lib/wardrobe";
 import { findByName, HISTORY_DAYS, meetingAgenda, nextMeetingDate, peopleSummary, personItems, sortItems } from "@/lib/work";
 import { isEqual, settleUp } from "@/lib/expenses";
+import { BASE_CURRENCY, normSymbol, sortTx, summarize, TX_KIND_IDS, txKey, type Holding, type PortfolioPrice, type PortfolioTx } from "@/lib/portfolio";
 import { deadlines, nextRenewal, PAPER_CATEGORIES, PAPER_CATEGORY_IDS, PERIOD_IDS, upcomingDeadlines, yearlyCost } from "@/lib/papers";
 import type { KidClothes, KidSleep, Paper, Person, WorkItem, WorkMeeting, WorkPerson, WorkProject } from "@/lib/types";
 
@@ -105,6 +106,18 @@ Routing:
   back"): add_expense (paid_by defaults to the speaker, split equally between the adults unless told otherwise; a
   payback is settlement = true) / get_expenses (the balance and recent expenses). Not for groceries' restock log
   (log_purchase) unless someone also wants to split it.
+- The speaker's own SHARE PORTFOLIO ("I bought 20 Investor B at 285", "sold half my Volvo", "Evolution paid a dividend",
+  "how is my portfolio doing?", "update my prices", a broker's transaction export such as Avanza's CSV): get_portfolio /
+  add_transactions / update_prices / update_transaction. Private to the speaker, like work: never bring it up unasked and
+  never mix it with family expenses. Amounts are SEK, always positive, buy = paid including courtage, sell = received after it.
+  Use the ticker the broker shows ('INVE B') and the name; reuse the symbols get_portfolio returns. An export: read every
+  line whatever its language (Avanza: Datum, Konto, Typ av transaktion = Köp / Sälj / Utdelning / Insättning / Uttag /
+  Utländsk källskatt (a fee), Värdepapper/beskrivning, Antal, Kurs, Belopp (negative for money out: drop the sign),
+  Courtage, Valuta, ISIN), skip internal transfers you can't map, send it in batches, then say what was added and skipped.
+  "Update my prices": get_portfolio (prices_to_refresh), look up each share's latest close on the web (and today's
+  exchange rate for shares not in SEK), then update_prices with the date of that close; say where the prices come from.
+  Performance questions: answer from get_portfolio's numbers (value, gains, dividends, weights); don't give buy or sell
+  advice as if certain, and say it isn't financial advice when you comment on a choice.
 Call get_family_context first if you don't know the lists or people. After writing, tell the user exactly what you added and where.`;
 }
 
@@ -118,13 +131,29 @@ function familyId() {
   return ctx.familyId;
 }
 
-// Work tools act on the speaker's private work space only: they need a
-// personal link (the legacy family token has no owner).
+// Work and portfolio tools act on the speaker's own private space only: they
+// need a personal link (the legacy family token has no owner).
 function ownerId() {
   const id = mcpContext.getStore()?.profileId;
-  if (!id) throw new Error("The work space needs a personal connector link (Me → Reminders & AI).");
+  if (!id) throw new Error("This private space needs a personal connector link (Me → Reminders & AI).");
   return id;
 }
+
+async function loadPortfolio() {
+  const db = createAdminClient();
+  const owner = ownerId();
+  const [a, b] = await Promise.all([
+    db.from("portfolio_transactions").select("*").eq("profile_id", owner).order("traded_on"),
+    db.from("portfolio_prices").select("id, symbol, price_on, price, currency, fx").eq("profile_id", owner).order("price_on"),
+  ]);
+  if (a.error) throw new Error(a.error.message);
+  const num = (v: unknown) => (v === null ? null : Number(v));
+  const txs = ((a.data ?? []) as PortfolioTx[]).map((x) => ({ ...x, quantity: num(x.quantity), price: num(x.price), amount: Number(x.amount), fee: Number(x.fee) }));
+  const prices = ((b.data ?? []) as PortfolioPrice[]).map((p) => ({ ...p, price: Number(p.price), fx: Number(p.fx) }));
+  return { txs, prices };
+}
+
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 
 async function loadWork() {
   const db = createAdminClient();
@@ -1625,6 +1654,270 @@ export function registerTools(server: McpServer) {
         : await db.from(table).insert({ ...row, family_id: familyId(), profile_id: ownerId() });
       if (error) throw new Error(error.message);
       return text(`${existing ? "Updated" : "Created"} ${type} "${(new_name ?? existing?.name ?? name).trim()}".`);
+    },
+  );
+
+  server.registerTool(
+    "get_portfolio",
+    {
+      title: "Get my share portfolio",
+      description:
+        "The speaker's private share portfolio: holdings (shares, average cost, last price and its date, value, unrealised gain, weight), totals (value, invested, realised gains, dividends, fees, total return), what has no price or an old one (to refresh with update_prices), and the latest transactions. Amounts are in SEK. Filter on one share with symbol; set from to list every transaction since a date.",
+      inputSchema: z.object({
+        symbol: z.string().optional().describe("Ticker or name of one holding"),
+        from: z.string().optional().describe("List all transactions on or after this date, YYYY-MM-DD (default: the 20 latest)"),
+      }),
+    },
+    async ({ symbol, from }) => {
+      const { txs, prices } = await loadPortfolio();
+      const sum = summarize(txs, prices);
+      const today = workToday();
+      const round = (v: number | null) => (v === null ? null : Math.round(v * 100) / 100);
+      const holdingOut = (h: Holding) => ({
+        symbol: h.symbol,
+        name: h.name ?? undefined,
+        shares: h.quantity,
+        average_cost: round(h.avgCost),
+        invested: round(h.cost),
+        last_price: h.price ? { price: Number(h.price.price), currency: h.price.currency, fx_to_sek: Number(h.price.fx), on: h.price.price_on } : null,
+        value: round(h.value),
+        unrealised_gain: round(h.gain),
+        unrealised_pct: h.gainPct === null ? null : Math.round(h.gainPct * 1000) / 10,
+        weight_pct: h.weight === null ? null : Math.round(h.weight * 1000) / 10,
+        realised_gain: round(h.realized) || undefined,
+        dividends: round(h.dividends) || undefined,
+      });
+      const txOut = (x: PortfolioTx) => ({
+        id: x.id,
+        date: x.traded_on,
+        kind: x.kind,
+        symbol: x.symbol ?? undefined,
+        name: x.name ?? undefined,
+        shares: x.quantity === null ? undefined : Number(x.quantity),
+        price: x.price === null ? undefined : Number(x.price),
+        currency: x.currency,
+        amount_sek: Number(x.amount),
+        fee: Number(x.fee) || undefined,
+        account: x.account ?? undefined,
+        note: x.note ?? undefined,
+      });
+      const newestFirst = [...sortTx(txs)].reverse();
+      if (symbol) {
+        const all = [...sum.holdings, ...sum.closed];
+        const key = normSymbol(symbol);
+        const h = all.find((x) => x.symbol === key) ?? all.find((x) => fold(x.name ?? "").includes(fold(symbol)));
+        if (!h) throw new Error(`No "${symbol}" in the portfolio. Held: ${sum.holdings.map((x) => x.symbol).join(", ") || "nothing"}.`);
+        return text({
+          ...holdingOut(h),
+          transactions: newestFirst.filter((x) => x.symbol && normSymbol(x.symbol) === h.symbol).map(txOut),
+          prices: prices.filter((p) => normSymbol(p.symbol) === h.symbol).slice(-30).map((p) => ({ on: p.price_on, price: Number(p.price), currency: p.currency })),
+        });
+      }
+      const stale = sum.holdings.filter((h) => !h.price || daysBetween(h.price.price_on, today) > 3).map((h) => h.symbol);
+      return text({
+        today,
+        currency: BASE_CURRENCY,
+        value: round(sum.value),
+        invested: round(sum.cost),
+        unrealised_gain: round(sum.unrealized),
+        realised_gain: round(sum.realized),
+        dividends: round(sum.dividends),
+        fees: round(sum.fees) || undefined,
+        total_return: round(sum.totalReturn),
+        cash: round(sum.cash) ?? undefined,
+        no_price_yet: sum.unpriced.length ? sum.unpriced : undefined,
+        prices_to_refresh: stale.length ? stale : undefined,
+        holdings: sum.holdings.map(holdingOut),
+        sold: sum.closed.map((h) => ({ symbol: h.symbol, name: h.name ?? undefined, realised_gain: round(h.realized), dividends: round(h.dividends) || undefined })),
+        transactions: (from ? newestFirst.filter((x) => x.traded_on >= from) : newestFirst.slice(0, 20)).map(txOut),
+        transaction_count: txs.length,
+      });
+    },
+  );
+
+  server.registerTool(
+    "add_transactions",
+    {
+      title: "Log trades in my portfolio",
+      description:
+        "Log one or more transactions in the speaker's private portfolio: buy, sell, dividend, deposit, withdrawal, fee (account fees, foreign withholding tax). Also for importing a broker's transaction export (e.g. Avanza): one entry per line, up to 500 per call. amount = the cash that moved in SEK, always positive (buy: paid including the fee; sell: received after the fee); it can be left out for a SEK trade (shares × price ± fee). Lines already in the portfolio (same date, kind, share, shares, amount and account, or same external_id) are skipped, so re-importing an export is safe.",
+      inputSchema: z.object({
+        transactions: z
+          .array(
+            z.object({
+              date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("YYYY-MM-DD"),
+              kind: z.enum(TX_KIND_IDS),
+              symbol: z.string().max(40).optional().describe("Ticker as the broker shows it, e.g. 'INVE B', 'AAPL'. Required for buy, sell, dividend"),
+              name: z.string().max(120).optional().describe("Full name, e.g. 'Investor B'"),
+              isin: z.string().optional(),
+              shares: z.number().positive().optional().describe("Required for buy and sell"),
+              price: z.number().nonnegative().optional().describe("Price per share in its own currency"),
+              currency: z.string().length(3).optional().describe("Currency of price, default SEK"),
+              fee: z.number().nonnegative().optional().describe("Courtage in SEK"),
+              amount: z.number().optional().describe("Cash that moved, SEK (sign ignored)"),
+              account: z.string().max(60).optional().describe("ISK, KF, AF…"),
+              note: z.string().max(500).optional(),
+              external_id: z.string().max(200).optional().describe("The broker's own reference, if the export has one"),
+            }),
+          )
+          .min(1)
+          .max(500),
+      }),
+    },
+    async ({ transactions }) => {
+      const { txs } = await loadPortfolio();
+      const known = new Set(txs.map((x) => txKey(x)));
+      const knownExt = new Set(txs.map((x) => x.external_id).filter(Boolean));
+      const rows: Record<string, unknown>[] = [];
+      const skipped: string[] = [];
+      for (const x of transactions) {
+        const label = `${x.date} ${x.kind} ${x.symbol ?? ""}`.trim();
+        const trade = x.kind === "buy" || x.kind === "sell";
+        if ((trade || x.kind === "dividend") && !x.symbol) throw new Error(`${label}: which share (symbol)?`);
+        if (trade && !x.shares) throw new Error(`${label}: how many shares?`);
+        const currency = (x.currency ?? BASE_CURRENCY).toUpperCase();
+        const fee = Math.abs(x.fee ?? 0);
+        let amount = x.amount === undefined ? null : Math.abs(x.amount);
+        if (amount === null && trade && currency === BASE_CURRENCY && x.price !== undefined) amount = x.shares! * x.price + (x.kind === "buy" ? fee : -fee);
+        if (amount === null) throw new Error(`${label}: amount in SEK needed${currency !== BASE_CURRENCY ? " (price is not in SEK)" : ""}.`);
+        const row = {
+          family_id: familyId(),
+          profile_id: ownerId(),
+          traded_on: x.date,
+          kind: x.kind,
+          symbol: x.symbol ? normSymbol(x.symbol) : null,
+          name: x.name?.trim() || null,
+          isin: x.isin?.trim().toUpperCase() || null,
+          quantity: trade ? x.shares! : (x.shares ?? null),
+          price: x.price ?? null,
+          currency,
+          fee: trade ? fee : 0,
+          amount: Math.round(amount * 100) / 100,
+          account: x.account?.trim() || null,
+          note: x.note?.trim() || null,
+          external_id: x.external_id?.trim() || null,
+        };
+        const key = txKey({ ...row, amount: row.amount });
+        if ((row.external_id && knownExt.has(row.external_id)) || known.has(key)) {
+          skipped.push(label);
+          continue;
+        }
+        known.add(key);
+        if (row.external_id) knownExt.add(row.external_id);
+        rows.push(row);
+      }
+      if (rows.length) {
+        const { error } = await createAdminClient().from("portfolio_transactions").insert(rows);
+        if (error) throw new Error(error.message);
+      }
+      const after = await loadPortfolio();
+      const sum = summarize(after.txs, after.prices);
+      return text({
+        added: rows.length,
+        skipped_as_already_there: skipped.length ? skipped : undefined,
+        holdings_now: sum.holdings.map((h) => ({ symbol: h.symbol, shares: h.quantity, has_price: !!h.price })),
+        needs_a_price: sum.unpriced.length ? sum.unpriced : undefined,
+      });
+    },
+  );
+
+  server.registerTool(
+    "update_prices",
+    {
+      title: "Update share prices",
+      description:
+        "Record the latest price (or a past closing price) of shares in the speaker's portfolio. One price per share and day: a second one the same day replaces it. For a share not priced in SEK give its currency and fx_to_sek (SEK per 1 unit of that currency, the same day). Keeps a history, which draws the value over time in the app.",
+      inputSchema: z.object({
+        prices: z
+          .array(
+            z.object({
+              symbol: z.string().min(1).max(40).describe("As in get_portfolio"),
+              price: z.number().nonnegative(),
+              currency: z.string().length(3).optional().describe("Default SEK"),
+              fx_to_sek: z.number().positive().optional().describe("Required when currency is not SEK"),
+              date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Day of the price, default today"),
+            }),
+          )
+          .min(1)
+          .max(500),
+      }),
+    },
+    async ({ prices }) => {
+      const { txs } = await loadPortfolio();
+      const traded = new Set(txs.filter((x) => x.symbol).map((x) => normSymbol(x.symbol!)));
+      const rows = prices.map((p) => {
+        const currency = (p.currency ?? BASE_CURRENCY).toUpperCase();
+        if (currency !== BASE_CURRENCY && !p.fx_to_sek) throw new Error(`${p.symbol}: fx_to_sek needed for a price in ${currency}.`);
+        return {
+          family_id: familyId(),
+          profile_id: ownerId(),
+          symbol: normSymbol(p.symbol),
+          price_on: p.date ?? workToday(),
+          price: p.price,
+          currency,
+          fx: currency === BASE_CURRENCY ? 1 : p.fx_to_sek!,
+        };
+      });
+      const { error } = await createAdminClient().from("portfolio_prices").upsert(rows, { onConflict: "profile_id,symbol,price_on" });
+      if (error) throw new Error(error.message);
+      const unknown = [...new Set(rows.map((r) => r.symbol).filter((s) => !traded.has(s)))];
+      const after = await loadPortfolio();
+      const sum = summarize(after.txs, after.prices);
+      return text({
+        saved: rows.length,
+        not_in_portfolio: unknown.length ? unknown : undefined,
+        value_now: Math.round(sum.value),
+        still_without_price: sum.unpriced.length ? sum.unpriced : undefined,
+      });
+    },
+  );
+
+  server.registerTool(
+    "update_transaction",
+    {
+      title: "Correct or remove a portfolio transaction",
+      description:
+        "Fix a transaction in the speaker's portfolio by id (from get_portfolio), or remove it with remove = true (only when the user asks).",
+      inputSchema: z.object({
+        id: z.string().uuid(),
+        remove: z.boolean().optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        kind: z.enum(TX_KIND_IDS).optional(),
+        symbol: z.string().max(40).optional(),
+        name: z.string().max(120).optional(),
+        shares: z.number().positive().optional(),
+        price: z.number().nonnegative().optional(),
+        currency: z.string().length(3).optional(),
+        fee: z.number().nonnegative().optional(),
+        amount: z.number().optional().describe("SEK, sign ignored"),
+        account: z.string().max(60).optional(),
+        note: z.string().max(500).optional(),
+      }),
+    },
+    async ({ id, remove, date, kind, symbol, name, shares, price, currency, fee, amount, account, note }) => {
+      const db = createAdminClient();
+      const { data: before } = await db.from("portfolio_transactions").select("*").eq("id", id).eq("profile_id", ownerId()).maybeSingle();
+      if (!before) throw new Error("No transaction with that id in your portfolio.");
+      if (remove) {
+        const { error } = await db.from("portfolio_transactions").delete().eq("id", id).eq("profile_id", ownerId());
+        if (error) throw new Error(error.message);
+        return text(`Removed the ${before.kind} of ${before.traded_on}${before.symbol ? ` (${before.symbol})` : ""}.`);
+      }
+      const row: Record<string, unknown> = {};
+      if (date !== undefined) row.traded_on = date;
+      if (kind !== undefined) row.kind = kind;
+      if (symbol !== undefined) row.symbol = symbol ? normSymbol(symbol) : null;
+      if (name !== undefined) row.name = name.trim() || null;
+      if (shares !== undefined) row.quantity = shares;
+      if (price !== undefined) row.price = price;
+      if (currency !== undefined) row.currency = currency.toUpperCase();
+      if (fee !== undefined) row.fee = fee;
+      if (amount !== undefined) row.amount = Math.round(Math.abs(amount) * 100) / 100;
+      if (account !== undefined) row.account = account.trim() || null;
+      if (note !== undefined) row.note = note.trim() || null;
+      const { error } = await db.from("portfolio_transactions").update(row).eq("id", id).eq("profile_id", ownerId());
+      if (error) throw new Error(error.message);
+      return text(`Updated the transaction of ${(row.traded_on as string) ?? before.traded_on}.`);
     },
   );
 

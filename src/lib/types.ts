@@ -207,7 +207,7 @@ export type PrivateBoard = {
   id: string;
   title: string;
   emoji: string;
-  kind: "list" | "note" | "gifts" | "work";
+  kind: "list" | "note" | "gifts" | "work" | "portfolio";
   body: string;
   position: number;
   // Behind the account's code (private_pin_*), when one is set.
