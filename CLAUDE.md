@@ -182,8 +182,8 @@ Rules of thumb:
 - Env: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` (see `.env.example`)
 - Pages under `src/app/(app)` are client components talking to Supabase directly (RLS is the security
   boundary). New tables need RLS + a `family all` policy like the existing ones.
-- Claude connector (mcp-handler + MCP SDK v2): `src/app/api/mcp/[token]/route.ts` (personal link) and
-  `src/app/api/mcp/route.ts` (Bearer header). Tokens live hashed in `connector_tokens` (created in Profile →
+- Claude connector (mcp-handler + MCP SDK v2): `src/app/api/mcp/[...path]/route.ts` (personal link; catch-all so clients that append `/mcp` or `/sse` still work) and
+  `src/app/api/mcp/route.ts` (key in a header, any common form: `keysFrom` in `src/lib/mcp/request-key.ts`; Meta Muse uses this). Tokens live hashed in `connector_tokens` (created in Profile →
   Me → Reminders & AI; ChatGPT uses the same link via Developer mode); `src/lib/mcp/context.ts` resolves token → family + speaker into an AsyncLocalStorage.
   It uses the service-role client (`src/lib/supabase/admin.ts`, bypasses RLS), so every query in
   `src/lib/mcp/tools.ts` must filter by `familyId()`. Server env: `SUPABASE_SERVICE_ROLE_KEY` (or

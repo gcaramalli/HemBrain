@@ -1,10 +1,14 @@
 import { serveMcp } from "@/lib/mcp/handler";
+import { keysFrom } from "@/lib/mcp/request-key";
 
-// Claude connector with the secret in a header: "Authorization: Bearer <token>"
-// (Claude Code). The Claude app uses /api/mcp/<token> instead.
+// Connector with the key outside the URL (Claude Code, Meta Muse…), read from
+// whichever header or parameter the client uses (see keysFrom).
 async function handler(request: Request) {
-  const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
-  return (await serveMcp(request, token)) ?? new Response("Unauthorized", { status: 401 });
+  for (const key of keysFrom(request)) {
+    const response = await serveMcp(request, key);
+    if (response) return response;
+  }
+  return new Response("Unauthorized: no Hembrain key recognised", { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="hembrain"' } });
 }
 
 export { handler as GET, handler as POST, handler as DELETE };
