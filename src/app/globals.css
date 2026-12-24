@@ -21,6 +21,11 @@
   --map-land: #dedad1;
   /* Portfolio value line (validated against the surface, light and dark). */
   --chart-value: #00897a;
+  /* Family tree: one colour per grandparent of the youngest (father's side cool, mother's side warm). */
+  --branch-0: #3f7fe0;
+  --branch-1: #1f9d8a;
+  --branch-2: #d9569b;
+  --branch-3: #dd8a1f;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -40,6 +45,10 @@
     --pill: #33405a;
     --map-land: #2c3749;
     --chart-value: #22a892;
+    --branch-0: #6fa3f5;
+    --branch-1: #3cc0ac;
+    --branch-2: #ec7fb8;
+    --branch-3: #f0ab4b;
   }
 }
 
@@ -236,4 +245,20 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .thinking-dot { animation: none; opacity: 0.8; }
   .hem-in, .hem-nudge { animation: none; }
+}
+
+/* Family tree: tiles glide to their new place, lines draw in after them. */
+.tree-tile {
+  transition: left 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tree-lines {
+  animation: tree-lines 0.5s ease-out 0.15s both;
+}
+@keyframes tree-lines {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tree-tile { transition: none; }
+  .tree-lines { animation: none; }
 }

@@ -1424,4 +1424,9 @@ export const sv: Record<string, string> = {
   "Cousin": "Kusin",
   "Partner": "Partner",
   "Occupation": "Yrke",
+  "Whole tree": "Hela trädet",
+  "Their life": "Livet",
+  "Married {name}": "Gifte sig med {name}",
+  "Together with {name}": "Tillsammans med {name}",
+  "Birth of {name}": "{name} föddes",
 };

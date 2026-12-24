@@ -1424,4 +1424,9 @@ export const fr: Record<string, string> = {
   "Cousin": "Cousin ou cousine",
   "Partner": "Conjoint ou conjointe",
   "Occupation": "Métier",
+  "Whole tree": "Tout l'arbre",
+  "Their life": "Sa vie",
+  "Married {name}": "Mariage avec {name}",
+  "Together with {name}": "En couple avec {name}",
+  "Birth of {name}": "Naissance : {name}",
 };

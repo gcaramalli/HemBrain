@@ -9,16 +9,35 @@ import type { TreeData, TreePerson, TreeUnion } from "@/lib/types";
 export type Relation = "parent" | "mother" | "father" | "partner" | "child" | "sibling" | "alone";
 type Change = (edit: (d: TreeData) => void, undo?: string) => Promise<string | null>;
 
-// Portrait, or the initials.
-export function TreeFace({ person, url, size = 38 }: { person: TreePerson; url?: string; size?: number }) {
+// The colour of a branch, or the blend of two (a parent, an aunt). Grey where all sides meet; none for who married in.
+export function branchPaint(branches: number[]): string | undefined {
+  if (!branches.length) return undefined;
+  if (branches.length > 2) return "var(--muted)";
+  const [a, b] = branches.map((x) => `var(--branch-${x})`);
+  return b ? `color-mix(in srgb, ${a}, ${b})` : a;
+}
+
+// Portrait in a ring of the branch's colour, or the initials on its tint.
+export function TreeFace({ person, url, size = 38, color, ring }: { person: TreePerson; url?: string; size?: number; color?: string; ring?: boolean }) {
   const { memberById } = useFamily();
-  const color = memberById(person.member_id)?.color ?? "#5f9e52";
+  const tone = color ?? memberById(person.member_id)?.color ?? "var(--muted)";
   const initials = [person.first_names, person.last_name ?? person.married_name].map((x) => x?.[0]).filter(Boolean).join("") || "?";
-  const style = { width: size, height: size };
+  const line = Math.max(2, Math.round(size / 26));
+  const style = {
+    width: size,
+    height: size,
+    border: `${line}px solid ${tone}`,
+    // The person in the middle: a second ring, in ink.
+    boxShadow: ring ? `0 0 0 ${line}px var(--background), 0 0 0 ${line * 2}px var(--foreground)` : size > 60 ? "var(--lift)" : undefined,
+  };
   // eslint-disable-next-line @next/next/no-img-element -- short-lived signed link, nothing to optimise
-  if (url) return <img src={url} alt="" style={style} className={`shrink-0 rounded-full object-cover ${isDead(person) ? "grayscale" : ""}`} />;
+  if (url) return <img src={url} alt="" style={style} className={`shrink-0 rounded-full bg-surface object-cover ${isDead(person) ? "grayscale" : ""}`} />;
   return (
-    <span aria-hidden style={{ ...style, background: `color-mix(in srgb, ${color} 20%, var(--surface))` }} className="grid shrink-0 place-items-center rounded-full text-xs font-semibold">
+    <span
+      aria-hidden
+      style={{ ...style, fontSize: size * 0.32, background: `linear-gradient(160deg, color-mix(in srgb, ${tone} 14%, var(--surface)), color-mix(in srgb, ${tone} 34%, var(--surface)))` }}
+      className="grid shrink-0 place-items-center rounded-full font-bold leading-none tracking-tight"
+    >
       {initials}
     </span>
   );
@@ -41,6 +60,7 @@ export function PersonDetail({
   ix,
   mine,
   photos,
+  paint,
   centered,
   onOpen,
   onCenter,
@@ -53,6 +73,7 @@ export function PersonDetail({
   ix: TreeIndex;
   mine: string | null; // my own entry, to say what they are to me
   photos: Record<string, string>;
+  paint: (id: string) => string | undefined;
   centered: boolean;
   onOpen: (id: string) => void;
   onCenter: () => void;
@@ -67,14 +88,12 @@ export function PersonDetail({
   const parents = ix.parents(p.id);
   const partners = ix.partners(p.id);
   const stories = data.stories.filter((s) => s.person_ids.includes(p.id));
-  const when = (date: string | null, place: string | null) => [date && treeDateText(date, t), place].filter(Boolean).join(", ");
   const facts = [
-    [t("Born"), when(p.birth, p.birth_place)],
-    [t("Died"), when(p.death, p.death_place) || (p.deceased ? t("date unknown") : "")],
+    [t("Occupation"), p.occupation],
     [t("Married name"), p.last_name ? p.married_name : null],
     [t("Known as"), p.nickname],
-    [t("Occupation"), p.occupation],
   ].filter(([, v]) => v) as [string, string][];
+  const life = lifeEvents(p, ix, t);
 
   async function savePhoto(file: File | undefined) {
     if (!file) return;
@@ -97,21 +116,37 @@ export function PersonDetail({
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-col items-center gap-3 text-center">
         <label className="relative cursor-pointer" aria-label={t("Change the photo")}>
-          <TreeFace person={p} url={p.photo_path ? photos[p.photo_path] : undefined} size={84} />
-          <span className="absolute -bottom-1 -right-1 grid h-7 w-7 place-items-center rounded-full bg-foreground text-background"><Camera size={14} /></span>
+          <TreeFace person={p} url={p.photo_path ? photos[p.photo_path] : undefined} color={paint(p.id)} size={132} />
+          <span className="absolute bottom-0 right-0 grid h-9 w-9 place-items-center rounded-full border-2 border-surface bg-foreground text-background"><Camera size={16} /></span>
           <input type="file" accept="image/*" className="sr-only" disabled={busy} onChange={(e) => savePhoto(e.target.files?.[0])} />
         </label>
-        <div className="min-w-0">
-          {kin && <p className="font-medium">{t(kin)}</p>}
-          <p className="text-muted">{lifespan(p)}</p>
-          {busy && <p className="text-sm text-muted">{t("Saving…")}</p>}
-        </div>
+        <p className="text-muted">{[kin && t(kin), lifespan(p)].filter(Boolean).join(" · ")}</p>
+        {busy && <p className="text-sm text-muted">{t("Saving…")}</p>}
+        {!centered && <button className="btn" onClick={onCenter}>{t("See the tree from here")}</button>}
       </div>
       {error && <p className="text-sm text-danger">{error}</p>}
 
-      {!centered && <button className="btn" onClick={onCenter}>{t("See the tree from here")}</button>}
+      <Stories person={p} stories={stories} color={paint(p.id)} onChange={edit} />
+
+      {life.length > 0 && (
+        <section>
+          <h3 className="eyebrow mb-2">{t("Their life")}</h3>
+          <ol>
+            {life.map((e, i) => (
+              <li key={e.key} className="relative flex gap-3 pb-3 last:pb-0">
+                {i < life.length - 1 && <span aria-hidden className="absolute bottom-0 left-[5px] top-4 w-0.5 bg-border" />}
+                <span aria-hidden className="relative mt-1.5 h-3 w-3 shrink-0 rounded-full" style={{ background: paint(p.id) ?? "var(--muted)" }} />
+                <span className="min-w-0">
+                  <span className="block font-medium leading-snug">{e.what}</span>
+                  {e.detail && <span className="block text-sm text-muted">{e.detail}</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
 
       {facts.length > 0 && (
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
@@ -130,13 +165,11 @@ export function PersonDetail({
         </p>
       )}
 
-      <Relatives title={t("Parents")} people={parents} photos={photos} onOpen={onOpen} add={parents.length < 2 ? () => onAdd("parent") : undefined} />
-      <Relatives title={t("Step-parents")} people={ix.stepParents(p.id)} photos={photos} onOpen={onOpen} />
-      <Relatives title={t("Brothers and sisters")} people={ix.siblings(p.id)} photos={photos} onOpen={onOpen} add={() => onAdd("sibling")} />
-      <Relatives title={t("Partners")} people={partners} photos={photos} onOpen={onOpen} add={() => onAdd("partner")} />
-      <Relatives title={t("Children")} people={ix.children(p.id)} photos={photos} onOpen={onOpen} add={() => onAdd("child")} />
-
-      <Stories person={p} stories={stories} onChange={edit} />
+      <Relatives title={t("Parents")} people={parents} photos={photos} paint={paint} onOpen={onOpen} add={parents.length < 2 ? () => onAdd("parent") : undefined} />
+      <Relatives title={t("Step-parents")} people={ix.stepParents(p.id)} photos={photos} paint={paint} onOpen={onOpen} />
+      <Relatives title={t("Brothers and sisters")} people={ix.siblings(p.id)} photos={photos} paint={paint} onOpen={onOpen} add={() => onAdd("sibling")} />
+      <Relatives title={t("Partners")} people={partners} photos={photos} paint={paint} onOpen={onOpen} add={() => onAdd("partner")} />
+      <Relatives title={t("Children")} people={ix.children(p.id)} photos={photos} paint={paint} onOpen={onOpen} add={() => onAdd("child")} />
 
       <details>
         <summary className="cursor-pointer text-sm font-semibold">{t("Edit")}</summary>
@@ -169,7 +202,25 @@ export function PersonDetail({
   );
 }
 
-function Relatives({ title, people, photos, onOpen, add }: { title: string; people: TreePerson[]; photos: Record<string, string>; onOpen: (id: string) => void; add?: () => void }) {
+// Their own dates only, in order: born, couples, children, died. What has no date is left out,
+// except a birthplace or a wedding place, worth knowing without the year.
+function lifeEvents(p: TreePerson, ix: TreeIndex, t: ReturnType<typeof useFamily>["t"]) {
+  const born = p.birth;
+  const line = (date: string | null, place?: string | null) => [date && treeDateText(date, t), place].filter(Boolean).join(", ");
+  const events: { key: string; at: string; what: string; detail: string }[] = [];
+  if (born || p.birth_place) events.push({ key: "birth", at: "0000", what: t("Born"), detail: line(born, p.birth_place) });
+  for (const x of ix.partners(p.id)) {
+    const u = ix.unionOf(p.id, x.id);
+    if (u && (u.start_date || u.place)) events.push({ key: u.id, at: u.start_date ?? "5000", what: u.kind === "married" ? t("Married {name}", { name: treeName(x) }) : t("Together with {name}", { name: treeName(x) }), detail: line(u.start_date, u.place) });
+    if (u?.end_date) events.push({ key: `${u.id}-end`, at: u.end_date, what: t("Separated"), detail: line(u.end_date) });
+  }
+  for (const c of ix.children(p.id)) if (c.birth) events.push({ key: c.id, at: c.birth, what: t("Birth of {name}", { name: c.first_names ?? "?" }), detail: line(c.birth, c.birth_place) });
+  if (p.death || p.death_place || p.deceased) events.push({ key: "death", at: "9999", what: t("Died"), detail: line(p.death, p.death_place) || t("date unknown") });
+  const day = (at: string) => at.replace(/^[~<>]/, "");
+  return events.sort((a, b) => day(a.at).localeCompare(day(b.at)));
+}
+
+function Relatives({ title, people, photos, paint, onOpen, add }: { title: string; people: TreePerson[]; photos: Record<string, string>; paint: (id: string) => string | undefined; onOpen: (id: string) => void; add?: () => void }) {
   const { t } = useFamily();
   if (!people.length && !add) return null;
   return (
@@ -178,7 +229,7 @@ function Relatives({ title, people, photos, onOpen, add }: { title: string; peop
       <div className="flex flex-wrap gap-2">
         {people.map((x) => (
           <button key={x.id} onClick={() => onOpen(x.id)} className="flex min-h-11 max-w-full items-center gap-2 rounded-full bg-accent-soft py-1 pl-1 pr-4 text-left">
-            <TreeFace person={x} url={x.photo_path ? photos[x.photo_path] : undefined} size={34} />
+            <TreeFace person={x} url={x.photo_path ? photos[x.photo_path] : undefined} color={paint(x.id)} size={36} />
             <span className="min-w-0">
               <span className="block truncate text-sm font-medium leading-tight">{treeName(x)}</span>
               <span className="block text-xs leading-tight text-muted">{lifespan(x)}</span>
@@ -191,7 +242,7 @@ function Relatives({ title, people, photos, onOpen, add }: { title: string; peop
   );
 }
 
-function Stories({ person, stories, onChange }: { person: TreePerson; stories: TreeData["stories"]; onChange: (edit: (d: TreeData) => void, undo?: string) => Promise<void> }) {
+function Stories({ person, stories, color, onChange }: { person: TreePerson; color?: string; stories: TreeData["stories"]; onChange: (edit: (d: TreeData) => void, undo?: string) => Promise<void> }) {
   const { t } = useFamily();
   const [body, setBody] = useState("");
   const [by, setBy] = useState("");
@@ -199,12 +250,12 @@ function Stories({ person, stories, onChange }: { person: TreePerson; stories: T
     <section className="flex flex-col gap-3">
       <h3 className="eyebrow">{t("Stories")}</h3>
       {stories.map((s) => (
-        <article key={s.id} className="rounded-2xl bg-accent-soft px-4 py-3">
+        <article key={s.id} className="rounded-2xl px-4 py-3.5" style={{ background: `color-mix(in srgb, ${color ?? "var(--muted)"} 13%, var(--surface))` }}>
           <div className="flex items-start justify-between gap-3">
             <p className="font-semibold">{[s.title, s.period].filter(Boolean).join(" · ")}</p>
             <button className="shrink-0 text-muted" aria-label={t("Delete")} onClick={() => onChange((d) => void (d.stories = d.stories.filter((x) => x.id !== s.id)), t("Deleted"))}>✕</button>
           </div>
-          <p className="whitespace-pre-wrap">{s.body}</p>
+          <p className="whitespace-pre-wrap text-[1.05rem] leading-relaxed">{s.body}</p>
           {s.told_by && <p className="mt-1 text-sm text-muted">{t("Told by {name}", { name: s.told_by })}{s.told_on ? `, ${treeDateText(s.told_on, t)}` : ""}</p>}
         </article>
       ))}
@@ -217,7 +268,7 @@ function Stories({ person, stories, onChange }: { person: TreePerson; stories: T
           setBody("");
         }}
       >
-        <textarea className="input min-h-20" placeholder={t("A story, a memory, how they met…")} maxLength={10000} value={body} onChange={(e) => setBody(e.target.value)} />
+        <textarea className={`input ${body ? "min-h-28" : ""}`} rows={1} placeholder={t("A story, a memory, how they met…")} maxLength={10000} value={body} onChange={(e) => setBody(e.target.value)} />
         {body.trim() && (
           <div className="flex gap-2">
             <input className="input flex-1" placeholder={t("Told by")} maxLength={120} value={by} onChange={(e) => setBy(e.target.value)} />
