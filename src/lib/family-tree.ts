@@ -183,28 +183,38 @@ export function questions(data: TreeData, thisYear = new Date().getFullYear()): 
 
 // ---- Drawing: ancestors above, descendants below, brothers and sisters beside the person in the middle
 
-export const TILE = { w: 136, h: 88, gapX: 16, gapY: 56 };
+// A portrait with the name under it; `mid` = the height of the face, where couples are joined.
+export const TILE = { w: 112, h: 146, mid: 46, gapX: 16, gapY: 48 };
 export type TreeNode = { key: string; x: number; y: number; id: string | null; ghost?: "f" | "m" | "n"; hidden: number };
-export type TreeLine = { d: string; dashed?: boolean };
+export type TreeLine = { d: string; dashed?: boolean; to?: string }; // to = the child it leads to
 
 const MAX_UP = 7;
 const MAX_DOWN = 6;
 
 export function layoutTree(data: TreeData, focus: string) {
   const ix = indexTree(data);
-  const { w: W, h: H, gapX: GX, gapY: GY } = TILE;
+  const { w: W, h: H, mid: MID, gapX: GX, gapY: GY } = TILE;
   const nodes: TreeNode[] = [];
   const lines: TreeLine[] = [];
   const put = (id: string | null, cx: number, y: number, key: string, ghost?: "f" | "m" | "n") => nodes.push({ key, id, x: cx - W / 2, y, ghost, hidden: 0 });
   type Block = { w: number; draw: (x: number, y: number) => number }; // draw → the person's centre
   const total = (bs: Block[]) => bs.reduce((n, b) => n + b.w, 0) + Math.max(0, bs.length - 1) * GX;
 
-  // From a couple (or one parent) down to a bar, for the children to hang from.
-  const stem = (centres: number[], y: number, barY: number) => {
-    const mid = (Math.min(...centres) + Math.max(...centres)) / 2;
-    if (centres.length > 1) lines.push({ d: `M${Math.min(...centres)} ${y + H / 2}H${Math.max(...centres)}` });
-    lines.push({ d: `M${mid} ${centres.length > 1 ? y + H / 2 : y + H}V${barY}` });
-    return mid;
+  // From (x, y) down to a bar, along it, and down to a child: one line with round corners.
+  const elbow = (x: number, y: number, barY: number, cx: number, childY: number, to: string, dashed?: boolean) => {
+    const r = Math.min(14, Math.abs(cx - x) / 2, barY - y, childY - barY);
+    const dir = Math.sign(cx - x);
+    const d =
+      Math.abs(cx - x) < 1
+        ? `M${x} ${y}L${cx} ${childY}`
+        : `M${x} ${y}L${x} ${barY - r}Q${x} ${barY} ${x + dir * r} ${barY}L${cx - dir * r} ${barY}Q${cx} ${barY} ${cx} ${barY + r}L${cx} ${childY}`;
+    lines.push({ d, to, dashed });
+  };
+  // Where the children of a couple (or of one parent) hang from.
+  const stem = (centres: number[], y: number) => {
+    const [a, b] = [Math.min(...centres), Math.max(...centres)];
+    if (centres.length > 1) lines.push({ d: `M${a} ${y + MID}L${b} ${y + MID}` });
+    return { x: (a + b) / 2, y: centres.length > 1 ? y + MID : y + H };
   };
 
   // A person's ancestors, each couple side by side over its child. Returns the row of parents.
@@ -227,21 +237,24 @@ export function layoutTree(data: TreeData, focus: string) {
       w: Math.max(W, total(row)),
       draw(x, y) {
         let cx = x + Math.max(W, total(row)) / 2;
-        if (row.length) cx = drawParents(row, x + (Math.max(W, total(row)) - total(row)) / 2, y, y - GY / 2);
-        if (row.length) lines.push({ d: `M${cx} ${y - GY / 2}V${y}` });
+        if (row.length) {
+          const from = drawParents(row, x + (Math.max(W, total(row)) - total(row)) / 2, y);
+          cx = from.x;
+          elbow(from.x, from.y, y - GY / 2, cx, y, id);
+        }
         put(id, cx, y, path.join("/"));
         return cx;
       },
     };
   }
-  function drawParents(row: Block[], x: number, childY: number, barY: number) {
+  function drawParents(row: Block[], x: number, childY: number) {
     const y = childY - GY - H;
     const centres = row.map((b) => {
       const cx = b.draw(x, y);
       x += b.w + GX;
       return cx;
     });
-    return stem(centres, y, barY);
+    return stem(centres, y);
   }
 
   // A person, their partners beside them, and under each couple its children.
@@ -258,11 +271,11 @@ export function layoutTree(data: TreeData, focus: string) {
             const other = ix.parents(c.id).find((p) => p.id !== id && unit.includes(p.id))?.id;
             return (other ?? id) === who;
           })
-          .map((c) => descendants(c.id, depth + 1, [...path, c.id])),
+          .map((c) => ({ id: c.id, block: descendants(c.id, depth + 1, [...path, c.id]) })),
       }))
       .filter((g) => g.blocks.length);
     const unitW = unit.length * W + (unit.length - 1) * GX;
-    const kidsW = total(groups.flatMap((g) => g.blocks));
+    const kidsW = total(groups.flatMap((g) => g.blocks.map((b) => b.block)));
     const w = Math.max(unitW, kidsW);
     const at = (who: string) => (w - unitW) / 2 + unit.indexOf(who) * (W + GX) + W / 2;
     return {
@@ -273,7 +286,7 @@ export function layoutTree(data: TreeData, focus: string) {
       draw(x, y) {
         for (const who of unit) {
           put(who, x + at(who), y, `${path.join("/")}${who === id ? "" : `+${who}`}`);
-          if (who !== id) lines.push({ d: `M${x + at(id)} ${y + H / 2}H${x + at(who)}`, dashed: ix.unionOf(id, who)?.ended });
+          if (who !== id) lines.push({ d: `M${x + at(id)} ${y + MID}L${x + at(who)} ${y + MID}`, dashed: ix.unionOf(id, who)?.ended });
         }
         let kx = x + (w - kidsW) / 2;
         groups.forEach((g, i) => {
@@ -281,14 +294,11 @@ export function layoutTree(data: TreeData, focus: string) {
           const barY = y + H + GY / 2 + (i - (groups.length - 1) / 2) * 9;
           const side = unit.indexOf(g.who) < unit.indexOf(id) ? 1 : -1;
           const from = g.who === id ? x + at(id) : x + at(g.who) + (side * (W + GX)) / 2;
-          lines.push({ d: `M${from} ${g.who === id ? y + H : y + H / 2}V${barY}` });
-          const centres = g.blocks.map((b) => {
-            const cx = b.draw(kx, y + H + GY);
-            lines.push({ d: `M${cx} ${barY}V${y + H + GY}` });
-            kx += b.w + GX;
-            return cx;
-          });
-          lines.push({ d: `M${Math.min(from, ...centres)} ${barY}H${Math.max(from, ...centres)}` });
+          for (const { id: kid, block } of g.blocks) {
+            const cx = block.draw(kx, y + H + GY);
+            elbow(from, g.who === id ? y + H : y + MID, barY, cx, y + H + GY, kid);
+            kx += block.w + GX;
+          }
         });
         return x + at(id);
       },
@@ -300,10 +310,11 @@ export function layoutTree(data: TreeData, focus: string) {
   // Parents first: the person stands under the middle of the couple.
   const barY = -GY / 2;
   const row = parentRow(focus, 0, [focus]);
-  const cx = drawParents(row, 0, 0, barY);
+  const from = drawParents(row, 0, 0);
+  const cx = from.x;
   const own = descendants(focus, 0, [focus]);
   own.draw(cx - own.unit, 0);
-  lines.push({ d: `M${cx} ${barY}V0` });
+  elbow(from.x, from.y, barY, cx, 0, focus);
   const sibs = ix.siblings(focus);
   const older = sibs.filter((s) => byBirth(s, me) < 0);
   const step = W + GX;
@@ -315,31 +326,64 @@ export function layoutTree(data: TreeData, focus: string) {
         : cx - own.unit + own.right + (sibs.indexOf(s) - older.length + 1) * step - W / 2;
     const half = (kinship(ix, s.id, focus) ?? "").startsWith("Half");
     put(s.id, sx, 0, `sibling/${s.id}`);
-    lines.push({ d: `M${sx} 0V${barY}H${cx}`, dashed: half });
+    elbow(from.x, from.y, barY, sx, 0, s.id, half);
   });
 
   // How many close relatives of each tile are not drawn: "there is more here".
   const drawn = new Set(nodes.map((n) => n.id));
   const minX = Math.min(...nodes.map((n) => n.x));
   const minY = Math.min(...nodes.map((n) => n.y));
+  const seen = new Map<string, number>();
   for (const n of nodes) {
     n.x -= minX;
     n.y -= minY;
     if (!n.id) continue;
+    // Keyed by person, so a tile glides to its new place when someone else takes the middle.
+    const times = seen.get(n.id) ?? 0;
+    seen.set(n.id, times + 1);
+    n.key = times ? `${n.id}/${times}` : n.id;
     const near = new Set([...ix.parents(n.id), ...ix.children(n.id), ...ix.partners(n.id), ...ix.siblings(n.id)].map((p) => p.id));
     n.hidden = [...near].filter((id) => !drawn.has(id)).length;
   }
   return {
     nodes,
-    // Paths are written with absolute M / H / V only.
     lines: lines.map((l) => ({ ...l, d: shift(l.d, -minX, -minY) })),
     width: Math.max(...nodes.map((n) => n.x)) + W,
     height: Math.max(...nodes.map((n) => n.y)) + H,
   };
 }
 
-const shift = (d: string, dx: number, dy: number) =>
-  d.replace(/([MHV])(-?[\d.]+)(?: (-?[\d.]+))?/g, (_, c, a, b) => (c === "M" ? `M${+a + dx} ${+b + dy}` : c === "H" ? `H${+a + dx}` : `V${+a + dy}`));
+// Every number pair in a path is an absolute point.
+const shift = (d: string, dx: number, dy: number) => d.replace(/(-?[\d.]+) (-?[\d.]+)/g, (_, x, y) => `${+x + dx} ${+y + dy}`);
+
+// ---- Branches: each of the four grandparents of `home` has a colour, shared by all their ancestors
+
+// Who belongs to which of the four branches (0-1 the father's side, 2-3 the mother's). An aunt
+// has both of her parents'. People who only married in, and `home`'s own generation, have no single side.
+export function branchesOf(ix: TreeIndex, home: string) {
+  const seeds = new Map<string, number[]>();
+  const heads: { branch: number; person: TreePerson }[] = [];
+  // Two people in father / mother order; one alone goes to the side their sex says.
+  const slots = (list: TreePerson[]) => list.slice(0, 2).map((p, i) => ({ p, slot: list.length === 1 ? (p.sex === "f" ? 1 : 0) : i }));
+  for (const { p: parent, slot } of slots(ix.parents(home))) {
+    seeds.set(parent.id, [slot * 2, slot * 2 + 1]);
+    for (const g of slots(ix.parents(parent.id))) {
+      const branch = slot * 2 + g.slot;
+      heads.push({ branch, person: g.p });
+      for (const id of ancestorsOf(ix, g.p.id).keys()) if (!seeds.has(id)) seeds.set(id, [branch]);
+    }
+  }
+  const done = new Map<string, number[]>();
+  const of = (id: string): number[] => {
+    const known = seeds.get(id) ?? done.get(id);
+    if (known) return known;
+    done.set(id, []); // guards against a loop
+    const all = [...new Set(ix.parents(id).flatMap((p) => of(p.id)))].sort();
+    done.set(id, all);
+    return all;
+  };
+  return { heads, of };
+}
 
 // ---- Changing a copy of the tree
 

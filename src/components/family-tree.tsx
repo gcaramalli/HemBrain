@@ -1,14 +1,15 @@
 "use client";
 
-import { LocateFixed, Minus, Plus } from "lucide-react";
+import { LocateFixed, Minus, Plus, Scan } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFamily } from "./family-context";
 import { PageHeader } from "./page-header";
 import { Sheet } from "./sheet";
 import { useToast } from "./toast";
-import { PersonDetail, PersonForm, TreeFace, type Relation } from "./tree-person";
+import { branchPaint, PersonDetail, PersonForm, TreeFace, type Relation } from "./tree-person";
 import {
   addPerson,
+  branchesOf,
   cloneTree,
   diffTree,
   EMPTY_TREE,
@@ -30,7 +31,8 @@ import { matches } from "@/lib/people";
 import type { TreeData, TreePerson } from "@/lib/types";
 
 const TABLES = ["tree_people", "tree_parents", "tree_unions", "tree_stories"];
-const ZOOMS = { min: 0.35, max: 1.4 };
+const ZOOMS = { min: 0.22, max: 1.4 };
+const FAR = 0.62; // under this zoom a tile is only a face and a first name
 
 type Open = { id: string } | { add: Relation; to: string | null };
 
@@ -90,8 +92,11 @@ export function FamilyTree() {
   const tree = data ?? EMPTY_TREE;
   const ix = useMemo(() => indexTree(tree), [tree]);
   const ofMember = (id?: string) => tree.people.find((p) => p.member_id === id && id)?.id;
-  // By default a child: both parents' sides show at once.
-  const focus = (picked && ix.byId.has(picked) ? picked : null) ?? ofMember(kids[0]?.id) ?? ofMember(me?.id) ?? tree.people[0]?.id ?? null;
+  // By default a child: both parents' sides show at once. The branch colours are always theirs, whoever is in the middle.
+  const home = ofMember(kids[0]?.id) ?? ofMember(me?.id) ?? tree.people[0]?.id ?? null;
+  const focus = (picked && ix.byId.has(picked) ? picked : null) ?? home;
+  const branches = useMemo(() => (home ? branchesOf(ix, home) : null), [ix, home]);
+  const paint = useCallback((id: string) => branchPaint(branches?.of(id) ?? []), [branches]);
   const mine = ofMember(me?.id) ?? null;
 
   function center(id: string) {
@@ -157,7 +162,7 @@ export function FamilyTree() {
         back="/"
         backLabel={t("Home")}
         title={t("Family tree")}
-        action={!empty && data && <button className="btn" onClick={() => setOpen({ add: "alone", to: null })}>+ {t("Person")}</button>}
+        action={!empty && data && <button className="btn" aria-label={t("New person")} onClick={() => setOpen({ add: "alone", to: null })}><Plus size={18} /></button>}
       />
 
       {error && <p className="card text-sm text-danger">{error}</p>}
@@ -183,10 +188,21 @@ export function FamilyTree() {
               </button>
             ))}
           </div>
-          {tab === "tree" && focus && (
-            <Canvas data={tree} focus={focus} photos={photos} onOpen={(id) => setOpen({ id })} onAddParent={(sex) => setOpen({ add: sex === "f" ? "mother" : sex === "m" ? "father" : "parent", to: focus })} />
+          {tab === "tree" && branches && branches.heads.length > 0 && (
+            <div className="-mx-4 -mb-1 flex gap-2 overflow-x-auto px-4">
+              {home && focus !== home && <button className="chip-toggle chip-on" onClick={() => center(home)}>{ix.byId.get(home)!.first_names}</button>}
+              {branches.heads.map(({ branch, person }) => (
+                <button key={person.id} className={`chip-toggle ${focus === person.id ? "font-semibold" : ""}`} aria-pressed={focus === person.id} onClick={() => center(person.id)}>
+                  <span aria-hidden className="h-2.5 w-2.5 rounded-full" style={{ background: `var(--branch-${branch})` }} />
+                  {treeName(person)}
+                </button>
+              ))}
+            </div>
           )}
-          {tab === "people" && <PeopleList data={tree} photos={photos} onOpen={(id) => setOpen({ id })} />}
+          {tab === "tree" && focus && (
+            <Canvas data={tree} focus={focus} photos={photos} paint={paint} onOpen={(id) => setOpen({ id })} onAddParent={(sex) => setOpen({ add: sex === "f" ? "mother" : sex === "m" ? "father" : "parent", to: focus })} />
+          )}
+          {tab === "people" && <PeopleList data={tree} photos={photos} paint={paint} onOpen={(id) => setOpen({ id })} />}
           {tab === "ask" && <ToAsk data={tree} onOpen={(id) => setOpen({ id })} />}
         </>
       )}
@@ -200,6 +216,7 @@ export function FamilyTree() {
             ix={ix}
             mine={mine}
             photos={photos}
+            paint={paint}
             centered={current.id === focus}
             onOpen={(id) => setOpen({ id })}
             onCenter={() => center(current.id)}
@@ -220,89 +237,136 @@ export function FamilyTree() {
   );
 }
 
-// The drawing, in a box you drag around; pinch or − / + to zoom.
-function Canvas({ data, focus, photos, onOpen, onAddParent }: { data: TreeData; focus: string; photos: Record<string, string>; onOpen: (id: string) => void; onAddParent: (sex: "f" | "m" | "n") => void }) {
-  const { memberById, t } = useFamily();
+type Paint = (id: string) => string | undefined;
+
+// The drawing, on the page itself: opens on the whole tree, drag and pinch from there.
+// Far away a tile is a face and a first name; closer, the full name and the years.
+function Canvas({
+  data,
+  focus,
+  photos,
+  paint,
+  onOpen,
+  onAddParent,
+}: {
+  data: TreeData;
+  focus: string;
+  photos: Record<string, string>;
+  paint: Paint;
+  onOpen: (id: string) => void;
+  onAddParent: (sex: "f" | "m" | "n") => void;
+}) {
+  const { t } = useFamily();
   const box = useRef<HTMLDivElement>(null);
   const pinch = useRef<{ dist: number; zoom: number } | null>(null);
-  const [zoom, setZoom] = useState(0.8);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  // null = the whole tree in view; a number once someone zooms.
+  const [chosen, setChosen] = useState<number | null>(null);
   const { nodes, lines, width, height } = useMemo(() => layoutTree(data, focus), [data, focus]);
   const people = useMemo(() => new Map(data.people.map((p) => [p.id, p])), [data]);
-  const pad = 24;
+  const pad = 20;
+  const below = 56; // clear of the zoom buttons
+  const clamp = (z: number) => Math.min(ZOOMS.max, Math.max(ZOOMS.min, z));
+  const fit = Math.min(1, clamp(Math.min((size.w - 2 * pad) / width, (size.h - pad - below) / height)));
+  const zoom = chosen ?? fit;
+  const far = zoom < FAR;
+  // A tree smaller than the box sits in its middle.
+  const left = Math.max(pad, (size.w - width * zoom) / 2);
+  const top = Math.max(pad, (size.h - below + pad - height * zoom) / 2);
   const middle = nodes.find((n) => n.id === focus);
 
-  const recenter = useCallback(() => {
-    const el = box.current;
-    if (!el || !middle) return;
-    el.scrollLeft = (middle.x + TILE.w / 2) * zoom + pad - el.clientWidth / 2;
-    el.scrollTop = (middle.y + TILE.h / 2) * zoom + pad - el.clientHeight * 0.6;
-  }, [middle, zoom]);
-  // Someone else in the middle, or a new branch that moved them: bring them back into view.
-  const spot = `${focus}:${middle?.x}:${middle?.y}`;
   useLayoutEffect(() => {
-    recenter();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- not on every zoom step
-  }, [spot]);
+    const el = box.current;
+    if (!el) return;
+    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+
+  // What should be at the middle of the box after the next drawing, in tree coordinates.
+  const aim = useRef<{ x: number; y: number } | null>(null);
+  const person = middle && { x: middle.x + TILE.w / 2, y: middle.y + TILE.h / 2 };
+  const spot = `${focus}:${middle?.x}:${middle?.y}`;
+  const last = useRef("");
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !size.w) return;
+    if (last.current !== spot) {
+      // Someone else in the middle, or a new branch that moved them.
+      last.current = spot;
+      aim.current = person ?? null;
+    }
+    if (!aim.current) return;
+    el.scrollLeft = aim.current.x * zoom + left - el.clientWidth / 2;
+    el.scrollTop = aim.current.y * zoom + top - el.clientHeight / 2;
+    aim.current = null;
+  });
 
   // Zooming keeps what is in the middle of the box in the middle.
   const zoomTo = (z: number) => {
-    const next = Math.min(ZOOMS.max, Math.max(ZOOMS.min, z));
     const el = box.current;
-    if (el) {
-      const at = (scroll: number, size: number) => ((scroll + size / 2 - pad) / zoom) * next + pad - size / 2;
-      const [left, top] = [at(el.scrollLeft, el.clientWidth), at(el.scrollTop, el.clientHeight)];
-      requestAnimationFrame(() => {
-        el.scrollLeft = left;
-        el.scrollTop = top;
-      });
-    }
-    setZoom(next);
+    if (el) aim.current = { x: (el.scrollLeft + el.clientWidth / 2 - left) / zoom, y: (el.scrollTop + el.clientHeight / 2 - top) / zoom };
+    setChosen(clamp(z));
   };
   const spread = (e: React.TouchEvent) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  const whole = chosen === null;
 
   return (
     // data-sheet: pulling the tree down must not refresh the page.
-    <div data-sheet className="card relative overflow-hidden p-0">
+    <div data-sheet className="relative -mx-4">
       <div
         ref={box}
-        className="h-[calc(100dvh-21rem)] min-h-80 overflow-auto overscroll-contain"
+        className="h-[calc(100dvh-23.25rem)] min-h-80 overflow-auto overscroll-contain [scrollbar-width:none]"
         style={{ touchAction: "pan-x pan-y" }}
         onTouchStart={(e) => (pinch.current = e.touches.length === 2 ? { dist: spread(e), zoom } : null)}
         onTouchMove={(e) => pinch.current && e.touches.length === 2 && zoomTo((pinch.current.zoom * spread(e)) / pinch.current.dist)}
         onTouchEnd={() => (pinch.current = null)}
       >
-        <div className="relative mx-auto" style={{ width: width * zoom + 2 * pad, height: height * zoom + 2 * pad + 48 /* clear of the zoom buttons */ }}>
-          <div className="absolute origin-top-left" style={{ left: pad, top: pad, width, height, transform: `scale(${zoom})` }}>
-            <svg aria-hidden width={width} height={height} className="absolute inset-0 overflow-visible">
+        <div className="relative" style={{ width: Math.max(size.w, width * zoom + 2 * pad), height: Math.max(size.h, height * zoom + pad + below) }}>
+          <div className="absolute origin-top-left" style={{ left, top, width, height, transform: `scale(${zoom})`, visibility: size.w ? undefined : "hidden" }}>
+            <svg key={spot} aria-hidden width={width} height={height} className="tree-lines absolute inset-0 overflow-visible">
               {lines.map((l, i) => (
-                <path key={i} d={l.d} fill="none" stroke="var(--muted)" strokeOpacity={0.55} strokeWidth={2} strokeLinecap="round" strokeDasharray={l.dashed ? "2 6" : undefined} />
+                <path
+                  key={i}
+                  d={l.d}
+                  fill="none"
+                  // A line takes the colour of the branch it leads up to; solid, so overlaps don't darken.
+                  stroke={`color-mix(in srgb, ${(l.to && paint(l.to)) ?? "var(--muted)"} 60%, var(--background))`}
+                  strokeWidth={far ? 4 : 2.5}
+                  strokeLinecap="round"
+                  strokeDasharray={l.dashed ? "2 8" : undefined}
+                />
               ))}
             </svg>
             {nodes.map((n) => {
               const style = { left: n.x, top: n.y, width: TILE.w, height: TILE.h };
-              if (!n.id)
+              if (!n.id) {
+                const label = n.ghost === "f" ? t("Mother") : n.ghost === "m" ? t("Father") : t("Parent");
                 return (
-                  <button key={n.key} style={style} onClick={() => onAddParent(n.ghost!)} className="absolute rounded-2xl border-2 border-dashed border-border bg-surface text-sm text-muted">
-                    + {n.ghost === "f" ? t("Mother") : n.ghost === "m" ? t("Father") : t("Parent")}
+                  <button key={n.key} style={style} onClick={() => onAddParent(n.ghost!)} className="absolute flex flex-col items-center gap-2 pt-1 text-muted">
+                    <span className="grid h-[84px] w-[84px] place-items-center rounded-full border-2 border-dashed border-muted bg-background"><Plus size={28} /></span>
+                    <span className={far ? "text-xl" : "text-sm"}>{label}</span>
                   </button>
                 );
+              }
               const p = people.get(n.id)!;
-              const color = memberById(p.member_id)?.color;
+              const years = lifespan(p);
+              const first = p.first_names?.split(/\s+/)[0] ?? "?";
               return (
-                <button
-                  key={n.key}
-                  style={{ ...style, borderColor: n.id === focus ? "var(--foreground)" : color ?? "var(--border)" }}
-                  onClick={() => onOpen(p.id)}
-                  className="absolute flex items-center gap-2 rounded-2xl border-2 bg-surface px-2 text-left"
-                >
-                  <TreeFace person={p} url={p.photo_path ? photos[p.photo_path] : undefined} />
-                  <span className="min-w-0 flex-1">
-                    <span className="line-clamp-2 text-[0.82rem] font-semibold leading-tight">{p.first_names ?? "?"}</span>
-                    {(p.last_name ?? p.married_name) && <span className="block truncate text-[0.72rem] leading-tight">{p.last_name ?? p.married_name}</span>}
-                    <span className="block truncate text-[0.72rem] tabular-nums text-muted">{lifespan(p)}</span>
-                  </span>
-                  {n.hidden > 0 && (
-                    <span title={t("{n} more relatives", { n: n.hidden })} className="absolute -right-2 -top-2 rounded-full bg-foreground px-1.5 py-0.5 text-[0.65rem] font-semibold leading-none text-background">
+                <button key={n.key} style={style} aria-label={[treeName(p), years].filter(Boolean).join(", ")} onClick={() => onOpen(p.id)} className="tree-tile absolute flex flex-col items-center text-center">
+                  <TreeFace person={p} url={p.photo_path ? photos[p.photo_path] : undefined} color={paint(p.id)} size={92} ring={n.id === focus} />
+                  {far ? (
+                    // As big as the space between two tiles allows: this is read from afar.
+                    <span className="mt-1 whitespace-nowrap font-bold leading-tight" style={{ fontSize: Math.min(30, 220 / Math.max(first.length, 1)) }}>{first}</span>
+                  ) : (
+                    <span className="mt-1.5 max-w-full truncate px-1 text-[0.95rem] font-bold leading-tight">{first}</span>
+                  )}
+                  {!far && <span className="max-w-full truncate px-1 text-[0.78rem] leading-tight">{p.last_name ?? p.married_name}</span>}
+                  {!far && <span className="max-w-full truncate px-1 text-[0.74rem] leading-tight tabular-nums text-muted">{years}</span>}
+                  {n.hidden > 0 && !far && (
+                    <span title={t("{n} more relatives", { n: n.hidden })} className="absolute right-1 top-0 rounded-full bg-foreground px-1.5 py-1 text-[0.68rem] font-semibold leading-none text-background">
                       +{n.hidden}
                     </span>
                   )}
@@ -312,16 +376,25 @@ function Canvas({ data, focus, photos, onOpen, onAddParent }: { data: TreeData; 
           </div>
         </div>
       </div>
-      <div className="glass absolute bottom-3 right-3 flex rounded-full">
+      <div className="glass absolute bottom-2 right-4 flex rounded-full">
         <button className="grid h-11 w-11 place-items-center" aria-label={t("Zoom out")} onClick={() => zoomTo(zoom - 0.15)}><Minus size={18} /></button>
-        <button className="grid h-11 w-11 place-items-center" aria-label={t("Back to the middle")} onClick={recenter}><LocateFixed size={18} /></button>
+        <button
+          className="grid h-11 w-11 place-items-center"
+          aria-label={whole ? t("Back to the middle") : t("Whole tree")}
+          onClick={() => {
+            aim.current = person ?? null;
+            setChosen(whole ? Math.max(0.8, fit) : null);
+          }}
+        >
+          {whole ? <LocateFixed size={18} /> : <Scan size={18} />}
+        </button>
         <button className="grid h-11 w-11 place-items-center" aria-label={t("Zoom in")} onClick={() => zoomTo(zoom + 0.15)}><Plus size={18} /></button>
       </div>
     </div>
   );
 }
 
-function PeopleList({ data, photos, onOpen }: { data: TreeData; photos: Record<string, string>; onOpen: (id: string) => void }) {
+function PeopleList({ data, photos, paint, onOpen }: { data: TreeData; photos: Record<string, string>; paint: Paint; onOpen: (id: string) => void }) {
   const { t } = useFamily();
   const [q, setQ] = useState("");
   const stories = (id: string) => data.stories.filter((s) => s.person_ids.includes(id));
@@ -335,7 +408,7 @@ function PeopleList({ data, photos, onOpen }: { data: TreeData; photos: Record<s
         {shown.map((p) => (
           <li key={p.id}>
             <button className="flex w-full items-center gap-3 py-2.5 text-left" onClick={() => onOpen(p.id)}>
-              <TreeFace person={p} url={p.photo_path ? photos[p.photo_path] : undefined} />
+              <TreeFace person={p} url={p.photo_path ? photos[p.photo_path] : undefined} color={paint(p.id)} size={44} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-medium">{treeName(p)}</span>
                 <span className="block truncate text-sm text-muted">{[lifespan(p), p.birth_place, p.occupation].filter(Boolean).join(" · ")}</span>

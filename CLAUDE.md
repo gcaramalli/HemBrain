@@ -112,7 +112,10 @@ Rules of thumb:
   siblings together, replaced for all of them when a real parent is linked. All logic is in `src/lib/family-tree.ts`, shared by
   app and connector: change a copy (`linkParent`, `linkSiblings`, `mergePeople`…), then `saveTree(diffTree(before, after))`;
   also layout, kinship words, `questions()` (what is left to ask) and `oddities()`. The drawing is centred on one person
-  (ancestors up, descendants down, siblings beside; "+n" = relatives not drawn), a kid by default. Portraits in the private
+  (ancestors up, descendants down, siblings beside; "+n" = relatives not drawn), a kid by default. It opens on the
+  whole tree (faces and first names; names and years once zoomed past `FAR`). Colours = `branchesOf()`: one per grandparent of
+  the kid (`--branch-0…3`, father's side cool, mother's warm), the same whoever is in the middle; chips above jump to each
+  grandparent. A person's sheet: portrait, stories first, then a timeline of their own dates. Portraits in the private
   `tree` bucket at `<family_id>/<person_id>/`. Connector: `get_family_tree`, `update_family_tree` (one interview answer = one
   call, refused as a whole when a name is ambiguous), `fix_family_tree` (merge, unlink, remove, stories).
 - `private_boards` / `private_items` — each account's private space (top of the Me tab, `src/components/private-space.tsx`): tiles that are a
