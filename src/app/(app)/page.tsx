@@ -41,6 +41,7 @@ export default function HomePage() {
   const [paperDates, setPaperDates] = useState<Deadline[]>([]);
   const [paperCount, setPaperCount] = useState<number | null>(null);
   const [toWatch, setToWatch] = useState<number | null>(null);
+  const [treeCount, setTreeCount] = useState<number | null>(null);
   const [expenses, setExpenses] = useState<Pick<Expense, "amount" | "currency" | "paid_by" | "split_among" | "shares">[] | null>(null);
 
   const loadEvents = useCallback(async () => {
@@ -94,6 +95,7 @@ export default function HomePage() {
         setPaperCount(data?.length ?? 0);
         setPaperDates(upcomingDeadlines((data ?? []) as Paper[], 30));
       });
+    supabase.from("tree_people").select("id", { count: "exact", head: true }).then(({ count }) => setTreeCount(count ?? 0));
     supabase
       .from("watchlist")
       .select("id", { count: "exact", head: true })
@@ -218,6 +220,13 @@ export default function HomePage() {
           sub={paperCount === 0 ? t("Contracts, insurance, warranties: Hem reminds you before they end") : t("Contracts, insurance, receipts, IDs")}
         />
         <TravelsTile />
+        <HubTile
+          href="/tree"
+          module="tree"
+          title={t("Family tree")}
+          empty={!treeCount}
+          sub={treeCount === null ? "…" : treeCount === 0 ? t("Grandparents, their parents, the stories they tell") : treeCount === 1 ? t("1 person") : t("{n} people", { n: treeCount })}
+        />
         <HubTile
           href="/watch"
           module="watch"

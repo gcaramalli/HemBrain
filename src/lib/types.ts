@@ -116,6 +116,49 @@ export type Memory = {
   created_at: string;
 };
 
+// Family tree (0038). Dates are text: "1932", "1932-05-14", "~1932" (about), "<1932" (before), ">1932" (after).
+export type TreePerson = {
+  id: string;
+  member_id: string | null;
+  first_names: string | null; // no name at all = an unknown parent tying siblings together
+  last_name: string | null; // at birth
+  married_name: string | null;
+  nickname: string | null;
+  sex: "f" | "m" | null;
+  birth: string | null;
+  birth_place: string | null;
+  death: string | null;
+  death_place: string | null;
+  deceased: boolean;
+  occupation: string | null;
+  notes: string | null;
+  to_check: string | null;
+  photo_path: string | null;
+  created_at: string;
+};
+export type TreeParent = { child_id: string; parent_id: string; kind: "birth" | "adoptive" | "step" };
+export type TreeUnion = {
+  id: string;
+  a_id: string;
+  b_id: string;
+  kind: "married" | "partners";
+  start_date: string | null;
+  place: string | null;
+  ended: boolean;
+  end_date: string | null;
+};
+export type TreeStory = {
+  id: string;
+  person_ids: string[];
+  title: string | null;
+  body: string;
+  period: string | null;
+  told_by: string | null;
+  told_on: string | null;
+  created_at: string;
+};
+export type TreeData = { people: TreePerson[]; parents: TreeParent[]; unions: TreeUnion[]; stories: TreeStory[] };
+
 export type List = { id: string; name: string; kind: "grocery" | "todo"; position: number };
 
 export type ListItem = {

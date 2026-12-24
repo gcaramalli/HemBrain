@@ -15,7 +15,12 @@ export const LOCALES: { id: Locale; label: string }[] = [
 // Dates in English use British order and a 24-hour clock.
 export const BCP47: Record<Locale, string> = { en: "en-GB", fr: "fr-FR", sv: "sv-SE" };
 
-const dicts: Record<Locale, Record<string, string>> = { en: {}, fr, sv };
+const dicts: Record<Locale, Record<string, string>> = {
+  // Keys told apart only because other languages need two words.
+  en: { "Cousin (she)": "Cousin", "Cousin (he)": "Cousin", "Partner (she)": "Partner", "Partner (he)": "Partner" },
+  fr,
+  sv,
+};
 
 export type Vars = Record<string, string | number>;
 export type T = (key: string, vars?: Vars) => string;

@@ -6,6 +6,7 @@ import { mcpContext, type McpContext } from "./context";
 import { categoryById, categoryOrder, guessCategory } from "@/lib/categories";
 import { daysAway, familyBirthdays, nextAnniversary } from "@/lib/occasions";
 import { byKind, CIRCLE_IDS, findPerson, fold, matches, MEMORY_KIND_IDS, occasionsOf } from "@/lib/people";
+import { applyInput, cloneTree, diffTree, findInTree, indexTree, kinship, lifespan, loadTree, mergePeople, PARENT_KINDS, questions, removePerson, saveTree, treeName, UNION_KINDS } from "@/lib/family-tree";
 import { countryName, findCountry } from "@/lib/countries";
 import { planTrip } from "@/lib/trips";
 import { occurrenceDates, RECURRENCES, type Recurrence } from "@/lib/recurrence";
@@ -19,7 +20,7 @@ import { findByName, HISTORY_DAYS, meetingAgenda, nextMeetingDate, peopleSummary
 import { isEqual, settleUp } from "@/lib/expenses";
 import { BASE_CURRENCY, normSymbol, sortTx, summarize, TX_KIND_IDS, txKey, type Holding, type PortfolioPrice, type PortfolioTx } from "@/lib/portfolio";
 import { deadlines, nextRenewal, PAPER_CATEGORIES, PAPER_CATEGORY_IDS, PERIOD_IDS, upcomingDeadlines, yearlyCost } from "@/lib/papers";
-import type { KidClothes, KidSleep, Paper, Person, WorkItem, WorkMeeting, WorkPerson, WorkProject } from "@/lib/types";
+import type { KidClothes, KidSleep, Paper, Person, TreeData, WorkItem, WorkMeeting, WorkPerson, WorkProject } from "@/lib/types";
 
 // Tools exposed to Claude through the family connector. Every query is
 // scoped to the caller's family (see ./context.ts) because the service-role
@@ -69,6 +70,18 @@ Routing:
   asked, and say so in one line. Never invent a taste: only what was said. For a gift, read get_person first (likes,
   dislikes, ideas, what was already given, age next birthday), then suggest. Facts about the household itself (codes,
   addresses, rules) stay in notes.
+- Family tree ("my grandmother Lucia was born in Bastia around 1932", "she had three brothers", "tell me about Antoine",
+  notes or the transcript of an interview with a grandparent): get_family_tree / update_family_tree / fix_family_tree.
+  Before the first write of a conversation call get_family_tree to know who is there and their ids; then save after each
+  answer, everything said in one call, without asking permission. Work out "my mother", "her brother" yourself and pass
+  the person's id or full name. Trees are full of namesakes: same first name but someone else → new: true; not sure → ask.
+  last_name is always the name at birth; a name taken by marriage is married_name ("née Rossi" → last_name Rossi).
+  Give sex when the words say it (mother, uncle, "il"). Only what was said: never guess a date, a place or a link. "About 1932" → ~1932;
+  hesitation or two versions → put it in to_check. Anecdotes, jobs, wars, how they met → stories, in the words used,
+  with told_by = who told it. After saving, confirm in a line or two (point out anything in "odd" or "maybe_same"), then
+  offer the next one or two questions: first what they were just talking about, then get_family_tree's to_ask. One
+  short open question at a time, let the person talk; don't press on a painful subject.
+  Relatives we see and buy gifts for also belong in remember / set_person; the tree is for who is whose and the past.
 - Travels ("we went to Lisbon in July with Jennie", "Jenny has been to Japan", "where haven't we been?", "when did I
   last go to London?", trip ideas): get_travels (countries per person + the trips timeline). A dated trip → add_trips
   (ticks the country for everyone who went); a country with no date → add_countries. Pass countries as ISO codes or names.
@@ -451,6 +464,29 @@ const namesOf = (book: PeopleBook, m: { person_ids: string[]; member_ids: string
   ...m.member_ids.map((id) => book.members.find((x) => x.id === id)?.name),
   ...m.person_ids.map((id) => book.people.find((x) => x.id === id)?.name),
 ].filter((n): n is string => !!n);
+
+// ---- Family tree
+
+async function treeMembers() {
+  const { data, error } = await createAdminClient().from("members").select("id, name, birthdate, profile_id").eq("family_id", familyId()).order("created_at");
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+
+// The speaker's own entry in the tree, if there.
+async function speakerInTree(tree: TreeData) {
+  const profile = mcpContext.getStore()?.profileId;
+  if (!profile) return null;
+  const me = (await treeMembers()).find((m) => m.profile_id === profile);
+  return (me && tree.people.find((p) => p.member_id === me.id)?.id) ?? null;
+}
+
+function findOne(tree: TreeData, name: string) {
+  const found = findInTree(tree.people, name);
+  if (found && "hit" in found) return found.hit;
+  if (found) throw new Error(`Several people match "${name}": ${found.several.map((p) => `${treeName(p)} ${lifespan(p)} (id ${p.id})`).join("; ")}. Ask which one, then pass the id.`);
+  throw new Error(`Nobody called "${name}" in the tree. There: ${tree.people.slice(0, 60).map(treeName).join(", ") || "nobody yet"}.`);
+}
 
 export function registerTools(server: McpServer) {
   server.registerTool(
@@ -973,7 +1009,7 @@ export function registerTools(server: McpServer) {
     {
       title: "Search the family's memory",
       description:
-        "Search everything the family has written down: memories about people, the people themselves, notes, and yearly dates. Pass words to look for (any language, accents don't matter), and / or a person, and / or a kind. For everything about one person, get_person is better.",
+        "Search everything the family has written down: memories about people, the people themselves, the family tree and its stories, notes, and yearly dates. Pass words to look for (any language, accents don't matter), and / or a person, and / or a kind. For everything about one person, get_person is better.",
       inputSchema: z.object({
         query: z.string().optional().describe("Words to look for, e.g. 'ceramics' or 'dentist'"),
         about: z.string().optional().describe("Only what concerns this person"),
@@ -986,10 +1022,12 @@ export function registerTools(server: McpServer) {
       const book = await loadPeopleBook();
       const who = about ? lookupWho(book, about) : null;
       if (about && !who) throw new Error(`Nobody called "${about}" yet. People: ${book.people.map((p) => p.name).join(", ") || "none"}`);
-      const [m, n, o] = await Promise.all([
+      const [m, n, o, tree] = await Promise.all([
         db.from("memories").select("id, kind, body, person_ids, member_ids, happened_on, created_at").eq("family_id", familyId()).order("created_at", { ascending: false }).limit(2000),
         db.from("notes").select("title, body, tags").eq("family_id", familyId()),
         db.from("occasions").select("kind, title, date, ended").eq("family_id", familyId()),
+        // A search still answers if the tree can't be read.
+        query?.trim() ? loadTree(db, familyId()).catch(() => null) : null,
       ]);
       if (m.error) throw new Error(m.error.message);
       const q = query?.trim();
@@ -1005,6 +1043,12 @@ export function registerTools(server: McpServer) {
         memories,
         people: q ? book.people.filter((p) => matches(`${p.name} ${p.relation ?? ""} ${p.notes ?? ""}`, q)).map((p) => ({ name: p.name, relation: p.relation })) : undefined,
         notes: q ? (n.data ?? []).filter((x) => matches(`${x.title} ${x.body} ${x.tags.join(" ")}`, q)).map((x) => ({ title: x.title, body: x.body })) : undefined,
+        family_tree: q && tree
+          ? {
+              people: tree.people.filter((p) => matches([treeName(p), p.married_name, p.nickname, p.birth_place, p.death_place, p.occupation, p.notes].join(" "), q)).slice(0, 30).map((p) => ({ id: p.id, name: treeName(p), dates: lifespan(p) })),
+              stories: tree.stories.filter((s) => matches(`${s.title ?? ""} ${s.body} ${s.period ?? ""}`, q)).slice(0, 20).map((s) => ({ title: s.title, text: s.body, told_by: s.told_by })),
+            }
+          : undefined,
         dates: q ? (o.data ?? []).filter((x) => matches(x.title, q)).map((x) => ({ kind: x.kind, who: x.title, date: x.date, no_longer_celebrated: x.ended || undefined })) : undefined,
       });
     },
@@ -1123,6 +1167,206 @@ export function registerTools(server: McpServer) {
       if (error) throw new Error(error.message);
       if (!data?.length) throw new Error("No memory with this id in the family.");
       return text(remove ? `Removed: "${data[0].body}"` : `Now: "${data[0].body}"`);
+    },
+  );
+
+  // ---- Family tree: who is whose, and the stories we were told
+
+  server.registerTool(
+    "get_family_tree",
+    {
+      title: "Read the family tree",
+      description:
+        "The family tree. No name = everyone (id, name, dates, parents, partners) and to_ask: what is still missing, closest generations first, to lead an interview. With a name (or id) = everything about that person: places, job, relatives, stories and who told them. Read it before update_family_tree.",
+      inputSchema: z.object({ name: z.string().optional().describe("Name or id; leave out for the whole tree") }),
+    },
+    async ({ name }) => {
+      const tree = await loadTree(createAdminClient(), familyId());
+      const ix = indexTree(tree);
+      const brief = (p: (typeof tree.people)[number]) => ({ id: p.id, name: treeName(p), dates: lifespan(p) || undefined });
+      const speaker = await speakerInTree(tree);
+      if (name?.trim()) {
+        const p = findOne(tree, name);
+        const { id, photo_path, member_id, ...facts } = p;
+        return text({
+          id,
+          ...Object.fromEntries(Object.entries(facts).filter(([k, v]) => k !== "created_at" && v !== null && v !== false)),
+          family_member: !!member_id || undefined,
+          has_photo: !!photo_path || undefined,
+          to_the_speaker: speaker ? kinship(ix, id, speaker) ?? undefined : undefined,
+          parents: ix.parents(id).map(brief),
+          step_parents: ix.stepParents(id).map(brief),
+          brothers_and_sisters: ix.siblings(id).map(brief),
+          partners: ix.partners(id).map((x) => {
+            const u = ix.unionOf(id, x.id);
+            return { ...brief(x), ...(u ? { kind: u.kind, since: u.start_date ?? undefined, place: u.place ?? undefined, ended: u.ended || undefined, end: u.end_date ?? undefined } : {}) };
+          }),
+          children: ix.children(id).map(brief),
+          stories: tree.stories
+            .filter((s) => s.person_ids.includes(id))
+            .map((s) => ({ id: s.id, title: s.title ?? undefined, text: s.body, period: s.period ?? undefined, told_by: s.told_by ?? undefined, told_on: s.told_on ?? undefined })),
+          still_to_ask: questions(tree).find((q) => q.person.id === id)?.gaps,
+        });
+      }
+      if (!tree.people.length) return text("The tree is empty. The first update_family_tree also adds the family's own members (kids under their parents). Start from the speaker: their parents, then the grandparents.");
+      const ask = questions(tree);
+      return text({
+        people: tree.people.map((p) => ({
+          ...brief(p),
+          married_name: p.married_name ?? undefined,
+          nickname: p.nickname ?? undefined,
+          sex: p.sex ?? undefined,
+          to_the_speaker: speaker ? kinship(ix, p.id, speaker) ?? undefined : undefined,
+          parents: ix.parents(p.id).map((x) => x.id),
+          partners: ix.partners(p.id).map((x) => x.id),
+          stories: tree.stories.filter((s) => s.person_ids.includes(p.id)).length || undefined,
+        })),
+        speaker_id: speaker ?? undefined,
+        to_ask: ask.slice(0, 25).map((q) => ({ id: q.person.id, who: treeName(q.person), to_check: q.check ?? undefined, missing: q.gaps })),
+        to_ask_total: ask.length,
+      });
+    },
+  );
+
+  server.registerTool(
+    "update_family_tree",
+    {
+      title: "Add to the family tree",
+      description:
+        "Save what was just told about the family: people (created, or completed when the name or id is known; only the fields passed change), who their parents, children, brothers and sisters are, couples, and stories. Everything in one call; all or nothing. Names in parents / children / siblings / about that nobody has are created. Dates: 1932, 1932-05, 1932-05-14, ~1932 (about), <1932 (before), >1932 (after). An ambiguous name is refused with the candidates' ids. The answer lists who was created, who was matched, and what looks odd.",
+      inputSchema: z.object({
+        people: z
+          .array(
+            z.object({
+              name: z.string().min(1).max(200).describe("Who: the id from get_family_tree (safest for someone already there), or first name + birth surname"),
+              ref: z.string().max(40).optional().describe("Short handle to point at this person elsewhere in this call, e.g. for namesakes"),
+              new: z.boolean().optional().describe("true = someone new even though the name exists (a grandson named after his grandfather)"),
+              first_names: z.string().max(120).optional(),
+              last_name: z.string().max(120).optional().describe("Surname at birth (maiden name)"),
+              married_name: z.string().max(120).optional().describe("Surname taken by marriage"),
+              nickname: z.string().max(80).optional(),
+              sex: z.enum(["f", "m"]).optional(),
+              birth: z.string().max(40).optional(),
+              birth_place: z.string().max(200).optional().describe("Town, country"),
+              death: z.string().max(40).optional(),
+              death_place: z.string().max(200).optional(),
+              deceased: z.boolean().optional().describe("Has died, when the date is not known"),
+              occupation: z.string().max(200).optional(),
+              notes: z.string().max(4000).optional().describe("Short facts that fit nowhere else, added to the notes already there. Anecdotes go in stories."),
+              to_check: z.string().max(1000).optional().describe("What is uncertain or left to ask; replaces the previous one, '' once settled"),
+              parents: z.array(z.string().min(1)).max(4).optional().describe("Their parents' names, ids or refs"),
+              parent_kind: z.enum(PARENT_KINDS).optional().describe("birth (default), adoptive or step; applies to the parents and children given here"),
+              children: z.array(z.string().min(1)).max(25).optional(),
+              siblings: z.array(z.string().min(1)).max(25).optional().describe("Brothers and sisters with the same parents, even when the parents aren't known yet. Half-siblings: give the shared parent in parents instead."),
+            }),
+          )
+          .max(60)
+          .optional(),
+        couples: z
+          .array(
+            z.object({
+              a: z.string().min(1),
+              b: z.string().min(1),
+              kind: z.enum(UNION_KINDS).optional().describe("married (default) or partners"),
+              start: z.string().max(40).optional().describe("Wedding date, or since when"),
+              place: z.string().max(200).optional(),
+              ended: z.boolean().optional().describe("Divorced or separated (not for a death)"),
+              end: z.string().max(40).optional(),
+            }),
+          )
+          .max(40)
+          .optional(),
+        stories: z
+          .array(
+            z.object({
+              about: z.array(z.string().min(1)).min(1).max(20).describe("Names, ids or refs of who it is about"),
+              text: z.string().min(1).max(10000).describe("The story, close to the words used"),
+              title: z.string().max(200).optional(),
+              period: z.string().max(120).optional().describe("When it happened, in words: 'during the war', 'summer 1954'"),
+              told_by: z.string().max(120).optional(),
+            }),
+          )
+          .max(40)
+          .optional(),
+        told_by: z.string().max(120).optional().describe("Who told all this (the person interviewed), for the stories"),
+      }),
+    },
+    async (input) => {
+      const db = createAdminClient();
+      const [tree, members] = await Promise.all([loadTree(db, familyId()), treeMembers()]);
+      const r = applyInput(tree, input, members, workToday());
+      await saveTree(db, familyId(), r.diff, createdBy());
+      return text({
+        created: r.created,
+        updated: r.updated,
+        matched: Object.keys(r.matched).length ? r.matched : undefined,
+        links_added: r.diff.links.length || undefined,
+        couples_saved: r.diff.unions.length || undefined,
+        stories_saved: r.diff.stories.length || undefined,
+        odd: r.odd.length ? r.odd : undefined,
+        maybe_same: r.maybeSame.length ? { pairs: r.maybeSame, next: "Ask; if it is the same person, fix_family_tree with action merge." } : undefined,
+        next_to_ask: questions(r.after).slice(0, 5).map((q) => ({ who: treeName(q.person), id: q.person.id, to_check: q.check ?? undefined, missing: q.gaps })),
+      });
+    },
+  );
+
+  server.registerTool(
+    "fix_family_tree",
+    {
+      title: "Correct the family tree",
+      description:
+        "Repair the tree, only when asked or agreed: merge two entries of the same person (person is kept, other goes), remove_parent (person is no longer the child of other), remove_couple, remove_person (their links go too), edit_story or remove_story (story_id from get_family_tree with a name). To correct a fact such as a date, use update_family_tree instead.",
+      inputSchema: z.object({
+        action: z.enum(["merge", "remove_parent", "remove_couple", "remove_person", "edit_story", "remove_story"]),
+        person: z.string().optional().describe("Name or id"),
+        other: z.string().optional().describe("Name or id: the duplicate to drop, the parent, or the partner"),
+        story_id: z.string().uuid().optional(),
+        text: z.string().min(1).max(10000).optional().describe("edit_story: the whole new text"),
+      }),
+    },
+    async ({ action, person, other, story_id, text: body }) => {
+      const db = createAdminClient();
+      const before = await loadTree(db, familyId());
+      const d = cloneTree(before);
+      const need = (name: string | undefined, what: string) => {
+        if (!name) throw new Error(`${action} needs ${what}.`);
+        return findOne(d, name);
+      };
+      let done: string;
+      if (action === "edit_story" || action === "remove_story") {
+        const s = d.stories.find((x) => x.id === story_id);
+        if (!s) throw new Error("No story with this id in the family tree.");
+        if (action === "edit_story") {
+          if (!body?.trim()) throw new Error("edit_story needs text.");
+          s.body = body.trim();
+        } else d.stories = d.stories.filter((x) => x !== s);
+        done = action === "edit_story" ? "Story corrected." : `Removed the story "${s.title ?? s.body.slice(0, 60)}".`;
+      } else {
+        const a = need(person, "person");
+        const name = treeName(a);
+        if (action === "remove_person") {
+          removePerson(d, a.id);
+          done = `Removed ${name} from the tree.`;
+        } else {
+          const b = need(other, "other");
+          if (action === "merge") {
+            mergePeople(d, a.id, b.id);
+            done = `Merged into one entry: ${treeName(a)} (id ${a.id}).`;
+          } else if (action === "remove_parent") {
+            const n = d.parents.length;
+            d.parents = d.parents.filter((l) => !(l.child_id === a.id && l.parent_id === b.id));
+            if (d.parents.length === n) throw new Error(`${treeName(b)} isn't recorded as a parent of ${name}.`);
+            done = `${treeName(b)} is no longer a parent of ${name}.`;
+          } else {
+            const u = indexTree(d).unionOf(a.id, b.id);
+            if (!u) throw new Error(`No couple recorded for ${name} and ${treeName(b)} (they may show together because they have a child).`);
+            d.unions = d.unions.filter((x) => x !== u);
+            done = `${name} and ${treeName(b)} are no longer a couple in the tree.`;
+          }
+        }
+      }
+      await saveTree(db, familyId(), diffTree(before, d), createdBy());
+      return text(done);
     },
   );
 

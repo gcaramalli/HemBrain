@@ -21,6 +21,13 @@ person, project and meeting. Only your own link reaches it; nobody else in the f
 Each person has their **own link**, created in the app: it tells the connector who is talking and which
 family to use. Nothing to configure in Vercel.
 
+### Interviewing a grandparent (family tree)
+
+"Hem, I'm with my grandmother, let's do the family tree." Then tell Claude the answers as they come, or paste notes or a
+transcript afterwards: it creates and completes the tiles, links parents, couples and siblings, keeps the stories with who
+told them, and suggests the next question. Say who is speaking, birth names rather than married names, and "around 1932" when
+nobody is sure. The tree in the app (Home → Family tree) updates while you talk; its "To ask" tab lists what is missing.
+
 ## Set up (each person, once)
 
 1. In the app: **Profile → Connect Claude → + Create a Claude link** → copy the link (shown only once).
