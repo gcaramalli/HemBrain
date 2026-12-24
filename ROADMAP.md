@@ -44,6 +44,8 @@ Priorities as of 2026-09-26. Build one batch at a time. The direction behind the
 - [ ] Drafted message in the right language in the reminder (needs `ANTHROPIC_API_KEY`)
 - [x] Connector tools `get_occasions`, `add_occasion`
 - [x] Connector tools `remember`, `recall`, `get_person`, `set_person`, `update_memory`
+- [x] Family tree (tiles, stories with who told them, what is left to ask), filled by interviewing grandparents through the connector
+- [ ] Family tree: GEDCOM export / import (Geneanet, MyHeritage), voice recordings kept with the stories
 - [x] Travels: countries each of us has been to, world map by person (Today tile), connector `get_travels` / `add_countries`
 - [x] Travels timeline: trips by month with who went (Me → My trips), feeds the map; connector `add_trips`
 - [x] Travel guide for Thailand (Bangkok, Phuket): cards, words, places, quests and quiz, XP / levels / badges (`/travels/guide`)

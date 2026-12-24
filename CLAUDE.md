@@ -8,7 +8,7 @@ next steps in `ROADMAP.md`.
 Next.js 16 + Supabase. All data lives in Supabase Postgres; every table is scoped by `family_id` and
 protected by RLS (`private.my_family_id()`, in a schema the API does not expose).
 
-Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, to apply; 0037 = share portfolio, to apply). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
+Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, to apply; 0037 = share portfolio, to apply; 0038 = family tree, to apply, needs none of the ones before it). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
 
 ## Adding things for the family
 
@@ -105,6 +105,16 @@ Rules of thumb:
   (unknown names become people), `recall` (searches memories, people, notes and dates, accents ignored), `get_person`
   (everything about someone, before a gift idea or a message), `set_person`, `update_memory`. Names resolve with `findPerson`
   (exact, then a whole word, then a unique prefix); several matches → the tool asks rather than guesses.
+- `tree_people` / `tree_parents` / `tree_unions` / `tree_stories` (0038) — the **family tree** (Home → Family tree, `/tree`,
+  `src/components/family-tree.tsx` + `tree-person.tsx`). Separate from `people` on purpose (namesakes, no gifts, works without
+  0036); the family's own members link through `member_id`. `last_name` = at birth, `married_name` apart. Dates are text (domain
+  `tree_date`): `1932`, `1932-05-14`, `~1932` about, `<` before, `>` after. A person with no name = an unknown parent tying
+  siblings together, replaced for all of them when a real parent is linked. All logic is in `src/lib/family-tree.ts`, shared by
+  app and connector: change a copy (`linkParent`, `linkSiblings`, `mergePeople`…), then `saveTree(diffTree(before, after))`;
+  also layout, kinship words, `questions()` (what is left to ask) and `oddities()`. The drawing is centred on one person
+  (ancestors up, descendants down, siblings beside; "+n" = relatives not drawn), a kid by default. Portraits in the private
+  `tree` bucket at `<family_id>/<person_id>/`. Connector: `get_family_tree`, `update_family_tree` (one interview answer = one
+  call, refused as a whole when a name is ambiguous), `fix_family_tree` (merge, unlink, remove, stories).
 - `private_boards` / `private_items` — each account's private space (top of the Me tab, `src/components/private-space.tsx`): tiles that are a
   list, a note or gift ideas (`private_items.person` / `occasion`, grouped by person; tiles show no content preview), RLS on `profile_id = auth.uid()` so nobody else sees them, not even the admin. Not exposed through the
   connector on purpose (it uses the service role and speaks for the whole family).
