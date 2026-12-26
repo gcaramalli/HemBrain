@@ -158,6 +158,8 @@ export type TreeStory = {
   told_on: string | null;
   created_at: string;
 };
+// A photo of the album (tree_photos), shown on the page of everyone in it.
+export type TreePhoto = { id: string; person_ids: string[]; caption: string | null; taken: string | null; place: string | null; created_at: string };
 export type TreeData = { people: TreePerson[]; parents: TreeParent[]; unions: TreeUnion[]; stories: TreeStory[] };
 
 export type List = { id: string; name: string; kind: "grocery" | "todo"; position: number };

@@ -13,6 +13,7 @@ export function fakeSupabase() {
   const tables: Record<string, Row[]> = {};
   const defaults: Record<string, Row> = {
     people: { relation: null, circle: "friend", parent_ids: [], language: null, notes: null, tree_person_id: null },
+    tree_photos: { person_ids: [], caption: null, taken: null, place: null, upload_key: null, as_portrait: false },
     memories: { person_ids: [], member_ids: [], happened_on: null },
   };
   const list = (v: string) => v.slice(v.indexOf(v[0] === "i" ? "(" : "{") + 1, -1).split(",").filter(Boolean).map((x) => x.replace(/^"|"$/g, ""));
@@ -20,11 +21,18 @@ export function fakeSupabase() {
     if (v.startsWith("eq.")) return String(row[k]) === v.slice(3);
     if (v.startsWith("in.")) return list(v).includes(String(row[k]));
     if (v.startsWith("cs.")) return list(v).every((x) => ((row[k] as string[]) ?? []).includes(x));
+    if (v === "is.null") return row[k] == null;
+    if (v === "not.is.null") return row[k] != null;
+    if (v.startsWith("lt.")) return String(row[k]) < v.slice(3);
     throw new Error(`fake supabase: filter ${k}=${v}`);
   };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.host !== "supabase.test") throw new Error(`No network in tests: ${url.host}`);
+    if (url.pathname.startsWith("/storage/v1/object/sign/")) {
+      const { paths } = JSON.parse(String(init!.body)) as { paths: string[] };
+      return new Response(JSON.stringify(paths.map((path) => ({ path, signedURL: `/object/sign/tree/${path}?token=t`, error: null }))), { headers: { "content-type": "application/json" } });
+    }
     const name = url.pathname.replace("/rest/v1/", "");
     const rows = (tables[name] ??= []);
     const filters = [...url.searchParams].filter(([k]) => !["select", "order", "limit", "offset", "on_conflict", "columns"].includes(k));

@@ -1,4 +1,5 @@
 import "server-only";
+import { randomBytes } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -6,7 +7,7 @@ import { mcpContext, type McpContext } from "./context";
 import { categoryById, categoryOrder, guessCategory } from "@/lib/categories";
 import { daysAway, familyBirthdays, nextAnniversary } from "@/lib/occasions";
 import { byKind, CIRCLE_IDS, findPerson, fold, matches, MEMORY_KIND_IDS, occasionsOf } from "@/lib/people";
-import { applyInput, cloneTree, diffTree, findInTree, indexTree, kinship, lifespan, loadTree, mergePeople, namesakes, PARENT_KINDS, questions, removePerson, saveTree, treeName, UNION_KINDS } from "@/lib/family-tree";
+import { applyInput, cloneTree, diffTree, findInTree, indexTree, kinship, lifespan, loadTree, mergePeople, namesakes, PARENT_KINDS, parseTreeDate, questions, removePerson, saveTree, treeName, UNION_KINDS } from "@/lib/family-tree";
 import { countryName, findCountry } from "@/lib/countries";
 import { planTrip } from "@/lib/trips";
 import { occurrenceDates, RECURRENCES, type Recurrence } from "@/lib/recurrence";
@@ -19,6 +20,8 @@ import { CLOTHES_CATEGORIES, CLOTHES_CATEGORY_IDS, coldSeason, missingEssentials
 import { findByName, HISTORY_DAYS, meetingAgenda, nextMeetingDate, peopleSummary, personItems, sortItems } from "@/lib/work";
 import { isEqual, settleUp } from "@/lib/expenses";
 import { BASE_CURRENCY, normSymbol, sortTx, summarize, TX_KIND_IDS, txKey, type Holding, type PortfolioPrice, type PortfolioTx } from "@/lib/portfolio";
+import { appUrl } from "@/lib/digest";
+import { PHOTO_LINK_HOURS, treePhotoPath } from "@/lib/tree-photos";
 import { deadlines, nextRenewal, PAPER_CATEGORIES, PAPER_CATEGORY_IDS, PERIOD_IDS, upcomingDeadlines, yearlyCost } from "@/lib/papers";
 import { byGeneration, directLine, interviewQuestions, interviewStarts, type LineQuestion, type Place } from "@/lib/family-line";
 import type { KidClothes, KidSleep, Paper, Person, TreeData, TreePerson, WorkItem, WorkMeeting, WorkPerson, WorkProject } from "@/lib/types";
@@ -90,6 +93,9 @@ Routing:
   short open question at a time, let the person talk; don't press on a painful subject.
   "Our direct line", "how far back do we go on my mother's side", "what's missing above Odette": get_family_tree with
   line: true (root = the user by default, or a kid; side, or through = an ancestor). Say how many are known per generation.
+  A photo of relatives or ancestors ("add this photo of my grandparents' wedding"): add_tree_photo with everyone the user
+  named, then get the file to its link (yourself if you can run commands, else the user taps it). "Who is in the photos
+  we haven't tagged?", "Odette is in it too": get_tree_photos / update_tree_photo.
   Relatives we see and buy gifts for also belong in remember / set_person; the tree is for who is whose and the past.
 - Travels ("we went to Lisbon in July with Jennie", "Jenny has been to Japan", "where haven't we been?", "when did I
   last go to London?", trip ideas): get_travels (countries per person + the trips timeline). A dated trip → add_trips
@@ -546,6 +552,14 @@ function findOne(tree: TreeData, name: string) {
   if (found) throw new Error(`Several people match "${name}": ${found.several.map((p) => `${treeName(p)} ${lifespan(p)} (id ${p.id})`).join("; ")}. Ask which one, then pass the id.`);
   throw new Error(`Nobody called "${name}" in the tree. There: ${tree.people.slice(0, 60).map(treeName).join(", ") || "nobody yet"}.`);
 }
+
+function photoDate(given: string | undefined) {
+  if (!given?.trim()) return null;
+  const date = parseTreeDate(given);
+  if (!date) throw new Error(`Can't read the date "${given}": write 1932, 1932-05-14 or ~1932.`);
+  return date;
+}
+const taggedNames = (tree: TreeData, ids: string[]) => tree.people.filter((p) => ids.includes(p.id)).map(treeName);
 
 const lineAsk = (list: LineQuestion[]) =>
   list.map((q) => ({ id: q.person.id, who: treeName(q.person), missing: q.gaps.filter((g) => g !== "to_check"), to_check: q.check ?? undefined, collateral: q.collateral }));
@@ -1379,7 +1393,7 @@ export function registerTools(server: McpServer) {
     {
       title: "Read the family tree",
       description:
-        "The family tree. No name = everyone (id, name, dates, parents, partners) and to_ask: what is still missing, closest generations first, to lead an interview. With a name (or id) = everything about that person: places, job, relatives, stories and who told them. Read it before update_family_tree. With line = only the direct line (a root, their parents, grandparents…; no brothers, sisters, uncles or cousins), by generation: how many are known out of how many (2, 4, 8, 16…), Sosa numbers (root 1, father 2n, mother 2n + 1) and the empty places. With interviewee = at most 5 people to ask that person about: their own ancestors and their husband's or wife's, closest first.",
+        "The family tree. No name = everyone (id, name, dates, parents, partners) and to_ask: what is still missing, closest generations first, to lead an interview. With a name (or id) = everything about that person: places, job, relatives, stories and who told them, and the photos they are in (captions and who else; get_tree_photos to see them). Read it before update_family_tree. With line = only the direct line (a root, their parents, grandparents…; no brothers, sisters, uncles or cousins), by generation: how many are known out of how many (2, 4, 8, 16…), Sosa numbers (root 1, father 2n, mother 2n + 1) and the empty places. With interviewee = at most 5 people to ask that person about: their own ancestors and their husband's or wife's, closest first.",
       inputSchema: z.object({
         name: z.string().optional().describe("Name or id; leave out for the whole tree"),
         line: z.boolean().optional().describe("true = the direct line instead of the whole tree"),
@@ -1413,6 +1427,7 @@ export function registerTools(server: McpServer) {
       if (name?.trim()) {
         const p = findOne(tree, name);
         const { id, photo_path, member_id, ...facts } = p;
+        const album = await createAdminClient().from("tree_photos").select("person_ids, caption, taken, place").eq("family_id", familyId()).contains("person_ids", [id]).is("upload_key", null);
         return text({
           id,
           ...Object.fromEntries(Object.entries(facts).filter(([k, v]) => k !== "created_at" && v !== null && v !== false)),
@@ -1430,6 +1445,9 @@ export function registerTools(server: McpServer) {
           stories: tree.stories
             .filter((s) => s.person_ids.includes(id))
             .map((s) => ({ id: s.id, title: s.title ?? undefined, text: s.body, period: s.period ?? undefined, told_by: s.told_by ?? undefined, told_on: s.told_on ?? undefined })),
+          photos: album.data?.length
+            ? album.data.map((x) => ({ caption: x.caption ?? undefined, taken: x.taken ?? undefined, place: x.place ?? undefined, with: x.person_ids.filter((y: string) => y !== id && ix.byId.has(y)).map((y: string) => treeName(ix.byId.get(y)!)) }))
+            : undefined,
           still_to_ask: questions(tree).find((q) => q.person.id === id)?.gaps,
         });
       }
@@ -1606,10 +1624,105 @@ export function registerTools(server: McpServer) {
         // The contact linked to the entry that goes follows the one that stays, unless that one has its own.
         const { data } = await db.from("people").select("id, tree_person_id").eq("family_id", familyId()).in("tree_person_id", [merged.keep, merged.drop]);
         const follows = (data ?? []).length === 1 && data![0].tree_person_id === merged.drop ? data![0] : null;
+        // So do the tags on photos.
+        const album = await db.from("tree_photos").select("id, person_ids").eq("family_id", familyId()).contains("person_ids", [merged.drop]);
+        for (const x of album.data ?? [])
+          await db.from("tree_photos").update({ person_ids: [...new Set(x.person_ids.map((y: string) => (y === merged!.drop ? merged!.keep : y)))] }).eq("id", x.id).eq("family_id", familyId());
         if (follows) await db.from("people").update({ tree_person_id: merged.keep }).eq("id", follows.id).eq("family_id", familyId());
       }
       await saveTree(db, familyId(), diffTree(before, d), createdBy());
       return text(done);
+    },
+  );
+
+  server.registerTool(
+    "add_tree_photo",
+    {
+      title: "Add a photo to the family tree",
+      description:
+        "Add a photo the user shows or mentions to the family tree's album, tagged with everyone in it: it then shows on each of their pages. A picture can't travel inside this call: it saves what is known about the photo and returns a one-time link for the file. If you have the file and a shell, send it there yourself; otherwise give the user the link to choose the photo. One call per photo. Only tag who the user named: never recognise a face yourself; not sure who is who → ask first.",
+      inputSchema: z.object({
+        people: z.array(z.string().min(1)).max(60).default([]).describe("Names or ids of the people in the photo; empty = not known yet"),
+        caption: z.string().max(1000).optional().describe("What is happening and who is where, in the user's words"),
+        taken: z.string().max(40).optional().describe("When: 1932, 1932-05-14, ~1932 (about), <1932, >1932"),
+        place: z.string().max(200).optional(),
+        portrait: z.boolean().default(false).describe("Also use it as the portrait of the one person in it"),
+      }),
+    },
+    async ({ people = [], caption, taken, place, portrait = false }) => {
+      const db = createAdminClient();
+      const tree = await loadTree(db, familyId());
+      const who = [...new Set(people.map((n) => findOne(tree, n).id))];
+      if (portrait && who.length !== 1) throw new Error("portrait needs exactly one person in people.");
+      const upload_key = randomBytes(24).toString("base64url");
+      // Links nobody used are dropped after a day.
+      await db.from("tree_photos").delete().eq("family_id", familyId()).not("upload_key", "is", null).lt("created_at", new Date(Date.now() - PHOTO_LINK_HOURS * 3600e3).toISOString());
+      const { data, error } = await db
+        .from("tree_photos")
+        .insert({ family_id: familyId(), person_ids: who, caption: caption?.trim() || null, taken: photoDate(taken), place: place?.trim() || null, as_portrait: portrait, upload_key, created_by: createdBy() })
+        .select("id")
+        .single();
+      if (error) throw new Error(error.message);
+      return text({
+        photo_id: data.id,
+        status: "waiting for the picture: nothing shows in the app until the file arrives",
+        in_it: who.map((id) => treeName(tree.people.find((p) => p.id === id)!)),
+        link: `${appUrl()}/photo/${upload_key}`,
+        send_it_yourself: `If the photo is a file you can reach (an attachment in your sandbox) and you can run commands: shrink it to a JPEG under 4 MB, then: curl -sS --fail-with-body -X PUT -H "Content-Type: image/jpeg" --data-binary @photo.jpg ${appUrl()}/api/tree-photo/${upload_key}`,
+        otherwise: `If you can't, or the network refuses, give the user the link: they choose the photo there, everything else is filled in. It works once, for ${PHOTO_LINK_HOURS} hours. Never say the photo is added before the file was accepted.`,
+      });
+    },
+  );
+
+  server.registerTool(
+    "get_tree_photos",
+    {
+      title: "Photos of the family tree",
+      description: "The photos in the family tree's album: who is in them, caption, date, place, and a link to see each one (valid an hour). Filter on a person, or on photos with nobody tagged yet (untagged). Newest first.",
+      inputSchema: z.object({ person: z.string().optional().describe("Name or id"), untagged: z.boolean().default(false), limit: z.number().int().min(1).max(50).default(20) }),
+    },
+    async ({ person, untagged = false, limit = 20 }) => {
+      const db = createAdminClient();
+      const tree = await loadTree(db, familyId());
+      let q = db.from("tree_photos").select("id, person_ids, caption, taken, place, created_at").eq("family_id", familyId()).is("upload_key", null).order("created_at", { ascending: false });
+      if (person) q = q.contains("person_ids", [findOne(tree, person).id]);
+      const { data, error } = await q;
+      if (error) throw new Error(error.message);
+      const all = (data ?? []).filter((x) => !untagged || x.person_ids.length === 0);
+      const shown = all.slice(0, limit);
+      const links = shown.length ? (await db.storage.from("tree").createSignedUrls(shown.map((x) => treePhotoPath(familyId(), x.id)), 3600)).data : [];
+      return text({ total: all.length, photos: shown.map((x, i) => ({ id: x.id, in_it: taggedNames(tree, x.person_ids), caption: x.caption ?? undefined, taken: x.taken ?? undefined, place: x.place ?? undefined, added: x.created_at.slice(0, 10), see: links?.[i]?.signedUrl ?? undefined })) });
+    },
+  );
+
+  server.registerTool(
+    "update_tree_photo",
+    {
+      title: "Tag or describe a photo",
+      description: "Change who is in a photo of the family tree, or its caption, date or place (id from get_tree_photos or add_tree_photo). Only what you pass changes; an empty text empties that field. Only tag who the user named. Photos are deleted in the app.",
+      inputSchema: z.object({
+        id: z.string().uuid(),
+        add_people: z.array(z.string().min(1)).max(60).default([]).describe("Names or ids"),
+        remove_people: z.array(z.string().min(1)).max(60).default([]).describe("Names or ids"),
+        caption: z.string().max(1000).optional(),
+        taken: z.string().max(40).optional(),
+        place: z.string().max(200).optional(),
+      }),
+    },
+    async ({ id, add_people = [], remove_people = [], caption, taken, place }) => {
+      const db = createAdminClient();
+      const tree = await loadTree(db, familyId());
+      const { data: photo } = await db.from("tree_photos").select("person_ids").eq("family_id", familyId()).eq("id", id).maybeSingle();
+      if (!photo) throw new Error("No photo with this id in the family tree.");
+      const out = new Set(remove_people.map((n) => findOne(tree, n).id));
+      const person_ids = [...new Set([...photo.person_ids, ...add_people.map((n) => findOne(tree, n).id)])].filter((x) => !out.has(x));
+      const { error } = await db
+        .from("tree_photos")
+        .update({ person_ids, ...(caption !== undefined && { caption: caption.trim() || null }), ...(taken !== undefined && { taken: photoDate(taken) }), ...(place !== undefined && { place: place.trim() || null }) })
+        .eq("family_id", familyId())
+        .eq("id", id);
+      if (error) throw new Error(error.message);
+      return text({ saved: true, in_it: taggedNames(tree, person_ids) });
     },
   );
 

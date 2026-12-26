@@ -54,6 +54,9 @@ export function parseTreeDate(input: string): string | null {
   return TREE_DATE.test(out) && realDay(out.replace(/^[~<>]/, "")) ? out : null;
 }
 
+// Shown back in the form as people write dates: 14/05/1932, ~1932.
+export const dateInput = (d: string | null) => (d ? d.replace(/\d.*/, (iso) => iso.split("-").reverse().join("/")) : "");
+
 // ---- Who is whose
 
 export const byBirth = (a: TreePerson, b: TreePerson) => sortKey(a.birth).localeCompare(sortKey(b.birth)) || a.created_at.localeCompare(b.created_at);
