@@ -3,7 +3,9 @@
 import { Camera } from "lucide-react";
 import { useState } from "react";
 import { useFamily } from "./family-context";
-import { isDead, kinship, lifespan, linkParent, parseTreeDate, removePerson, setUnion, treeDateText, treeName, type TreeIndex } from "@/lib/family-tree";
+import { PhotoGrid, type Album } from "./tree-photos";
+import { dateInput, isDead, kinship, lifespan, linkParent, parseTreeDate, removePerson, setUnion, treeDateText, treeName, type TreeIndex } from "@/lib/family-tree";
+import { shrinkPhoto, UnreadablePhoto } from "@/lib/shrink-photo";
 import type { TreeData, TreePerson, TreeUnion } from "@/lib/types";
 
 export type Relation = "parent" | "mother" | "father" | "partner" | "child" | "sibling" | "alone";
@@ -43,26 +45,17 @@ export function TreeFace({ person, url, size = 38, color, ring }: { person: Tree
   );
 }
 
-// A photo from the phone, brought down to a portrait of at most 800 px.
-async function portrait(file: File): Promise<Blob> {
-  const img = await createImageBitmap(file);
-  const k = Math.min(1, 800 / Math.max(img.width, img.height));
-  const c = document.createElement("canvas");
-  c.width = Math.round(img.width * k);
-  c.height = Math.round(img.height * k);
-  c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-  return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("photo"))), "image/jpeg", 0.85));
-}
-
 export function PersonDetail({
   person: p,
   data,
   ix,
   mine,
+  album,
   photos,
   paint,
   centered,
   onOpen,
+  onPhoto,
   onCenter,
   onAdd,
   onChange,
@@ -72,10 +65,12 @@ export function PersonDetail({
   data: TreeData;
   ix: TreeIndex;
   mine: string | null; // my own entry, to say what they are to me
-  photos: Record<string, string>;
+  album: Album;
+  photos: Record<string, string>; // portraits
   paint: (id: string) => string | undefined;
   centered: boolean;
   onOpen: (id: string) => void;
+  onPhoto: (id: string) => void;
   onCenter: () => void;
   onAdd: (rel: Relation) => void;
   onChange: Change;
@@ -101,13 +96,13 @@ export function PersonDetail({
     setError(null);
     try {
       const path = `${family.id}/${p.id}/${crypto.randomUUID()}.jpg`;
-      const up = await supabase.storage.from("tree").upload(path, await portrait(file), { contentType: "image/jpeg" });
+      const up = await supabase.storage.from("tree").upload(path, (await shrinkPhoto(file, 800))[0], { contentType: "image/jpeg" });
       if (up.error) throw up.error;
       const problem = await onChange((d) => void (d.people.find((x) => x.id === p.id)!.photo_path = path));
       await supabase.storage.from("tree").remove(problem ? [path] : p.photo_path ? [p.photo_path] : []);
       if (problem) setError(problem);
-    } catch {
-      setError(t("This photo can't be used. Try another one."));
+    } catch (e) {
+      setError(e instanceof UnreadablePhoto ? t("This photo can't be read. Try another one, or a JPEG.") : `${t("The photo couldn't be sent.")} ${(e as Error).message}`);
     }
     setBusy(false);
   }
@@ -127,6 +122,11 @@ export function PersonDetail({
         {!centered && <button className="btn" onClick={onCenter}>{t("See the tree from here")}</button>}
       </div>
       {error && <p className="text-sm text-danger">{error}</p>}
+
+      <section>
+        <h3 className="eyebrow mb-2">{t("Photos")}</h3>
+        <PhotoGrid album={album} photos={album.photos.filter((x) => x.person_ids.includes(p.id))} people={[p.id]} onOpen={onPhoto} />
+      </section>
 
       <Stories person={p} stories={stories} color={paint(p.id)} onChange={edit} />
 
@@ -279,9 +279,6 @@ function Stories({ person, stories, color, onChange }: { person: TreePerson; col
     </section>
   );
 }
-
-// Shown back in the form as people write dates: 14/05/1932, ~1932.
-const dateInput = (d: string | null) => (d ? d.replace(/\d.*/, (iso) => iso.split("-").reverse().join("/")) : "");
 
 export function PersonForm({ initial, relation, onSave }: { initial?: TreePerson; relation?: { kind: Relation; to: TreePerson }; onSave: (fields: Partial<TreePerson>) => Promise<string | null> }) {
   const { t } = useFamily();

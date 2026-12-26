@@ -7,6 +7,7 @@ import { PageHeader } from "./page-header";
 import { Sheet } from "./sheet";
 import { useToast } from "./toast";
 import { branchPaint, PersonDetail, PersonForm, TreeFace, type Relation } from "./tree-person";
+import { PhotoDetail, PhotoGrid, useAlbum } from "./tree-photos";
 import {
   addPerson,
   branchesOf,
@@ -33,7 +34,8 @@ const TABLES = ["tree_people", "tree_parents", "tree_unions", "tree_stories"];
 const ZOOMS = { min: 0.22, max: 1.4 };
 const FAR = 0.62; // under this zoom a tile is only a face and a first name
 
-type Open = { id: string } | { add: Relation; to: string | null };
+// from = whose page the photo was opened from: closing it goes back there.
+type Open = { id: string } | { photo: string; from?: string } | { add: Relation; to: string | null };
 
 // The family tree: someone's direct line (parents, grandparents…), or the whole
 // family around them. Tap a tile for the details, an empty place to fill it. Fills up live while someone talks to Hem.
@@ -42,10 +44,11 @@ export function FamilyTree() {
   const toast = useToast();
   const [data, setData] = useState<TreeData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"tree" | "people" | "ask">("tree");
+  const [tab, setTab] = useState<"tree" | "people" | "photos" | "ask">("tree");
   const [picked, setPicked] = useState<string | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
   const [photos, setPhotos] = useState<Record<string, string>>({});
+  const album = useAlbum();
   const focusKey = `tree-focus:${profile.id}`;
 
   const load = useCallback(async () => {
@@ -151,6 +154,8 @@ export function FamilyTree() {
   }
 
   const current = open && "id" in open ? ix.byId.get(open.id) : undefined;
+  const photo = open && "photo" in open ? album.photos.find((p) => p.id === open.photo) : undefined;
+  const closePhoto = () => setOpen(open && "photo" in open && open.from ? { id: open.from } : null);
   const empty = data && data.people.length === 0;
 
   return (
@@ -179,10 +184,10 @@ export function FamilyTree() {
 
       {data && !empty && (
         <>
-          <div className="grid grid-cols-3 rounded-full bg-accent-soft p-1 text-sm">
-            {(["tree", "people", "ask"] as const).map((x) => (
+          <div className="grid grid-cols-4 rounded-full bg-accent-soft p-1 text-sm">
+            {(["tree", "people", "photos", "ask"] as const).map((x) => (
               <button key={x} aria-pressed={tab === x} onClick={() => setTab(x)} className={`min-h-9 rounded-full ${tab === x ? "bg-[var(--pill)] font-semibold shadow-sm" : "text-muted"}`}>
-                {x === "tree" ? t("Tree") : x === "people" ? t("People") : t("To ask")}
+                {x === "tree" ? t("Tree") : x === "people" ? t("People") : x === "photos" ? t("Photos") : t("To ask")}
               </button>
             ))}
           </div>
@@ -201,11 +206,20 @@ export function FamilyTree() {
             <Canvas data={tree} focus={focus} photos={photos} paint={paint} onOpen={(id) => setOpen({ id })} onAddParent={(child, sex) => setOpen({ add: sex === "f" ? "mother" : sex === "m" ? "father" : "parent", to: child })} />
           )}
           {tab === "people" && <PeopleList data={tree} photos={photos} paint={paint} onOpen={(id) => setOpen({ id })} />}
+          {tab === "photos" && (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-muted">{t("Tag everyone in a photo: it then shows on each of their pages.")}</p>
+              <PhotoGrid album={album} photos={album.photos} people={[]} onOpen={(id) => setOpen({ photo: id })} />
+            </div>
+          )}
           {tab === "ask" && <ToAsk data={tree} onOpen={(id) => setOpen({ id })} />}
         </>
       )}
 
-      <Sheet open={!!open && ("add" in open || !!current)} onClose={() => setOpen(null)} title={current ? treeName(current) : t("New person")}>
+      <Sheet open={!!open && ("add" in open || !!current || !!photo)} onClose={photo ? closePhoto : () => setOpen(null)} title={photo ? t("Photo") : current ? treeName(current) : t("New person")}>
+        {photo && (
+          <PhotoDetail key={photo.id} photo={photo} album={album} people={tree.people} ix={ix} portraits={photos} paint={paint} onPerson={(id) => setOpen({ id })} onClose={closePhoto} />
+        )}
         {current && (
           <PersonDetail
             key={current.id}
@@ -213,6 +227,8 @@ export function FamilyTree() {
             data={tree}
             ix={ix}
             mine={mine}
+            album={album}
+            onPhoto={(id) => setOpen({ photo: id, from: current.id })}
             photos={photos}
             paint={paint}
             centered={current.id === focus}

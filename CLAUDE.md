@@ -8,7 +8,7 @@ next steps in `ROADMAP.md`.
 Next.js 16 + Supabase. All data lives in Supabase Postgres; every table is scoped by `family_id` and
 protected by RLS (`private.my_family_id()`, in a schema the API does not expose).
 
-Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, applied; 0037 = share portfolio, to apply; 0038 = family tree, applied; 0039 = link a contact to the family tree, applied). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
+Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, applied; 0037 = share portfolio, to apply; 0038 = family tree, applied; 0039 = link a contact to the family tree, applied; 0040 = photos of the family tree, applied). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
 
 ## Adding things for the family
 
@@ -125,6 +125,14 @@ Rules of thumb:
   `tree` bucket at `<family_id>/<person_id>/`. Connector: `get_family_tree` (`line` / `root` / `side` / `through` = the
   direct line, `interviewee` = whose questions), `update_family_tree` (one interview answer = one
   call, refused as a whole when a name is ambiguous), `fix_family_tree` (merge, unlink, remove, stories).
+- `tree_photos` (0040) — the tree's album: one row per photo, `person_ids` = everyone in it (empty = "Who is it?"), so it shows on
+  each of their pages and in the Photos tab (`src/components/tree-photos.tsx`). Files in the `tree` bucket at
+  `<family_id>/photos/<id>.jpg` (2000 px) and `<id>-s.jpg` (480 px); portraits stay apart in `tree_people.photo_path`.
+  Connector: `add_tree_photo` / `get_tree_photos` / `update_tree_photo`. Claude sends files only to connectors of its
+  directory, never to a personal one, so `add_tree_photo` saves the description and returns a one-time link
+  (`upload_key`, 24 h, hidden from the app until the file arrives): Claude puts the file at `/api/tree-photo/<key>` if its
+  sandbox may reach the app, else the user opens `/photo/<key>` (public page) and picks it. Every photo is redrawn
+  (sharp or canvas), which drops the GPS position.
 - `private_boards` / `private_items` — each account's private space (top of the Me tab, `src/components/private-space.tsx`): tiles that are a
   list, a note or gift ideas (`private_items.person` / `occasion`, grouped by person; tiles show no content preview), RLS on `profile_id = auth.uid()` so nobody else sees them, not even the admin. Not exposed through the
   connector on purpose (it uses the service role and speaks for the whole family).
