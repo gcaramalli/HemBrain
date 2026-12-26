@@ -554,12 +554,40 @@ export function findInTree(people: TreePerson[], name: string): Found {
   return answer(people.filter((p) => full(p).includes(n))) ?? answer(people.filter((p) => n.split(" ").every((w) => words(p).includes(w))));
 }
 
+// "Marie-Louise" and "Marie Louise" are written both ways.
+const given = (s: string | null) => fold(s ?? "").replace(/[\s-]+/g, " ");
+
 // Entries that may be the same person: same first name, and nothing that tells them apart.
-export function lookalikes(people: TreePerson[], p: TreePerson) {
-  const first = (x: TreePerson) => fold(x.first_names ?? "").split(/[\s-]+/)[0];
+// A double name counts whole ("Marie-Louise" isn't "Marie-Christine"), and nobody is their own ancestor.
+export function lookalikes(d: TreeData, p: TreePerson) {
+  const ix = indexTree(d);
+  const usual = (x: TreePerson) => given(x.first_names?.trim().split(/\s+/)[0] ?? null);
   const same = (a: string | null, b: string | null) => !a || !b || fold(a) === fold(b);
   const near = (a: number | null, b: number | null) => !a || !b || Math.abs(a - b) <= 3;
-  return people.filter((x) => x.id !== p.id && first(x) && first(x) === first(p) && same(x.last_name, p.last_name) && near(year(x.birth), year(p.birth)));
+  const line = (a: string, b: string) => ancestorsOf(ix, a).has(b) || ancestorsOf(ix, b).has(a);
+  return d.people.filter(
+    (x) =>
+      x.id !== p.id &&
+      !!usual(x) &&
+      (usual(x) === usual(p) || given(x.first_names) === given(p.first_names)) &&
+      same(x.last_name, p.last_name) &&
+      near(year(x.birth), year(p.birth)) &&
+      !line(x.id, p.id) &&
+      !ix.stepParents(x.id).includes(p) &&
+      !ix.stepParents(p.id).includes(x),
+  );
+}
+
+// Who in the tree a contact's name may be: everyone it matches, and those whose surname
+// isn't known yet ("Marie-Louise Bermond" may be our "Marie-Louise").
+export function namesakes(people: TreePerson[], name: string): TreePerson[] {
+  const found = findInTree(people, name);
+  const n = given(name);
+  const more = people.filter((p) => {
+    const first = given(p.first_names);
+    return first && (n === first || (n.startsWith(`${first} `) && !p.last_name && !p.married_name));
+  });
+  return [...new Set([...(found ? ("hit" in found ? [found.hit] : found.several) : []), ...more])];
 }
 
 // ---- One interview turn, as the connector sends it
@@ -573,6 +601,7 @@ export type TreeInput = {
     parent_kind?: TreeParent["kind"];
     children?: string[];
     siblings?: string[];
+    notes_mode?: "add" | "replace" | "clear";
   } & Partial<Record<"first_names" | "last_name" | "married_name" | "nickname" | "birth" | "birth_place" | "death" | "death_place" | "occupation" | "notes" | "to_check", string>> & {
       sex?: "f" | "m";
       deceased?: boolean;
@@ -636,8 +665,15 @@ export function applyInput(before: TreeData, input: TreeInput, members: SeedMemb
       const v = x[f];
       if (v !== undefined) p[f] = f === "birth" || f === "death" ? date(v, f) : v.trim() || null;
     }
-    // Notes add up over the interview; "" clears them.
-    if (x.notes !== undefined) p.notes = x.notes.trim() ? (p.notes && !p.notes.includes(x.notes.trim()) ? `${p.notes}\n${x.notes.trim()}` : p.notes ?? x.notes.trim()) : null;
+    // Notes add up over the interview. Losing some takes an explicit mode: an empty text alone does nothing.
+    const note = x.notes?.trim();
+    if (x.notes_mode === "clear") {
+      if (note) throw new Error(`notes_mode "clear" empties the notes of ${describe(p)}: leave notes out, or use "replace". Nothing was saved.`);
+      p.notes = null;
+    } else if (x.notes_mode === "replace") {
+      if (!note) throw new Error(`notes_mode "replace" needs the new notes of ${describe(p)}. To empty them, use "clear". Nothing was saved.`);
+      p.notes = note;
+    } else if (note && !p.notes?.includes(note)) p.notes = p.notes ? `${p.notes}\n${note}` : note;
     if (x.sex) p.sex = x.sex;
     if (x.deceased !== undefined) p.deceased = x.deceased;
     if (p.death) p.deceased = true;
@@ -679,7 +715,8 @@ export function applyInput(before: TreeData, input: TreeInput, members: SeedMemb
     updated: diff.changedPeople.map(describe),
     matched: Object.fromEntries(matched),
     odd: oddities(d, touched),
-    maybeSame: diff.newPeople.flatMap((p) => lookalikes(d.people, p).map((x) => `${describe(p)} ↔ ${describe(x)}`)),
+    // Two newcomers who look alike are one pair, not two.
+    maybeSame: diff.newPeople.flatMap((p, i) => lookalikes(d, p).filter((x) => !diff.newPeople.slice(0, i).includes(x)).map((x) => `${describe(p)} ↔ ${describe(x)}`)),
   };
 }
 

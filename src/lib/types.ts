@@ -100,6 +100,7 @@ export type Person = {
   parent_ids: string[];
   language: string | null;
   notes: string | null;
+  tree_person_id: string | null; // the same person in the family tree, if linked
   created_at: string;
   updated_at: string;
 };
