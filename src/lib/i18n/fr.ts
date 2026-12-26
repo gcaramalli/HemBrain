@@ -1429,4 +1429,10 @@ export const fr: Record<string, string> = {
   "Married {name}": "Mariage avec {name}",
   "Together with {name}": "En couple avec {name}",
   "Birth of {name}": "Naissance : {name}",
+  "The whole family": "Toute la famille",
+  "Direct line": "Ligne directe",
+  "+ 1 brother or sister": "+ 1 frère ou sœur",
+  "+ {n} brothers and sisters": "+ {n} frères et sœurs",
+  "Fold": "Replier",
+  "Add a parent": "Ajouter un parent",
 };

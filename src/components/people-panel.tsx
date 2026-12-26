@@ -52,11 +52,16 @@ export function PeoplePanel() {
   const current: Open | null = open && "person" in open ? ((people ?? []).some((p) => p.id === open.person.id) ? { person: people!.find((p) => p.id === open.person.id)! } : null) : open;
 
   async function removePerson(p: Person) {
-    await supabase.from("people").delete().eq("id", p.id);
+    // What was remembered about them alone goes too, or nobody could find it again.
+    const own = memories.filter((m) => m.person_ids.length === 1 && m.person_ids[0] === p.id && !m.member_ids.length);
+    const { error } = await supabase.from("people").delete().eq("id", p.id);
+    if (error) return toast(error.message);
+    if (own.length) await supabase.from("memories").delete().in("id", own.map((m) => m.id));
     setOpen(null);
     load();
     toast(t("{name} removed", { name: p.name }), async () => {
       await supabase.from("people").insert(p);
+      if (own.length) await supabase.from("memories").insert(own);
       load();
     });
   }

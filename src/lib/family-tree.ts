@@ -56,7 +56,7 @@ export function parseTreeDate(input: string): string | null {
 
 // ---- Who is whose
 
-const byBirth = (a: TreePerson, b: TreePerson) => sortKey(a.birth).localeCompare(sortKey(b.birth)) || a.created_at.localeCompare(b.created_at);
+export const byBirth = (a: TreePerson, b: TreePerson) => sortKey(a.birth).localeCompare(sortKey(b.birth)) || a.created_at.localeCompare(b.created_at);
 
 export type TreeIndex = ReturnType<typeof indexTree>;
 export function indexTree(data: TreeData) {
@@ -181,181 +181,6 @@ export function questions(data: TreeData, thisYear = new Date().getFullYear()): 
     .sort((a, b) => Number(!!b.check) - Number(!!a.check) || (dist.get(a.person.id) ?? 99) - (dist.get(b.person.id) ?? 99));
 }
 
-// ---- Drawing: ancestors above, descendants below, brothers and sisters beside the person in the middle
-
-// A portrait with the name under it; `mid` = the height of the face, where couples are joined.
-export const TILE = { w: 112, h: 146, mid: 46, gapX: 16, gapY: 48 };
-export type TreeNode = { key: string; x: number; y: number; id: string | null; ghost?: "f" | "m" | "n"; hidden: number };
-export type TreeLine = { d: string; dashed?: boolean; to?: string }; // to = the child it leads to
-
-const MAX_UP = 7;
-const MAX_DOWN = 6;
-
-export function layoutTree(data: TreeData, focus: string) {
-  const ix = indexTree(data);
-  const { w: W, h: H, mid: MID, gapX: GX, gapY: GY } = TILE;
-  const nodes: TreeNode[] = [];
-  const lines: TreeLine[] = [];
-  const put = (id: string | null, cx: number, y: number, key: string, ghost?: "f" | "m" | "n") => nodes.push({ key, id, x: cx - W / 2, y, ghost, hidden: 0 });
-  type Block = { w: number; draw: (x: number, y: number) => number }; // draw → the person's centre
-  const total = (bs: Block[]) => bs.reduce((n, b) => n + b.w, 0) + Math.max(0, bs.length - 1) * GX;
-
-  // From (x, y) down to a bar, along it, and down to a child: one line with round corners.
-  const elbow = (x: number, y: number, barY: number, cx: number, childY: number, to: string, dashed?: boolean) => {
-    const r = Math.min(14, Math.abs(cx - x) / 2, barY - y, childY - barY);
-    const dir = Math.sign(cx - x);
-    const d =
-      Math.abs(cx - x) < 1
-        ? `M${x} ${y}L${cx} ${childY}`
-        : `M${x} ${y}L${x} ${barY - r}Q${x} ${barY} ${x + dir * r} ${barY}L${cx - dir * r} ${barY}Q${cx} ${barY} ${cx} ${barY + r}L${cx} ${childY}`;
-    lines.push({ d, to, dashed });
-  };
-  // Where the children of a couple (or of one parent) hang from.
-  const stem = (centres: number[], y: number) => {
-    const [a, b] = [Math.min(...centres), Math.max(...centres)];
-    if (centres.length > 1) lines.push({ d: `M${a} ${y + MID}L${b} ${y + MID}` });
-    return { x: (a + b) / 2, y: centres.length > 1 ? y + MID : y + H };
-  };
-
-  // A person's ancestors, each couple side by side over its child. Returns the row of parents.
-  function parentRow(id: string, depth: number, path: string[]) {
-    const known = depth >= MAX_UP ? [] : ix.parents(id).filter((p) => !path.includes(p.id));
-    const blocks: Block[] = known.map((p) => ancestor(p.id, depth + 1, [...path, p.id]));
-    if (depth === 0 && known.length < 2) {
-      const ghost = (g: "f" | "m" | "n"): Block => ({ w: W, draw: (x, y) => (put(null, x + W / 2, y, `ghost-${g}`, g), x + W / 2) });
-      const sex = known[0]?.sex;
-      if (!known.length) blocks.push(ghost("m"), ghost("f"));
-      else if (sex === "f") blocks.unshift(ghost("m"));
-      else blocks.push(ghost(sex === "m" ? "f" : "n"));
-    }
-    return blocks;
-  }
-  // y = the top of the person's own tile; ancestors go up from there.
-  function ancestor(id: string, depth: number, path: string[]): Block {
-    const row = parentRow(id, depth, path);
-    return {
-      w: Math.max(W, total(row)),
-      draw(x, y) {
-        let cx = x + Math.max(W, total(row)) / 2;
-        if (row.length) {
-          const from = drawParents(row, x + (Math.max(W, total(row)) - total(row)) / 2, y);
-          cx = from.x;
-          elbow(from.x, from.y, y - GY / 2, cx, y, id);
-        }
-        put(id, cx, y, path.join("/"));
-        return cx;
-      },
-    };
-  }
-  function drawParents(row: Block[], x: number, childY: number) {
-    const y = childY - GY - H;
-    const centres = row.map((b) => {
-      const cx = b.draw(x, y);
-      x += b.w + GX;
-      return cx;
-    });
-    return stem(centres, y);
-  }
-
-  // A person, their partners beside them, and under each couple its children.
-  function descendants(id: string, depth: number, path: string[]): Block & { unit: number; left: number; right: number } {
-    const partners = ix.partners(id).filter((p) => !path.includes(p.id)).map((p) => p.id);
-    const unit = partners.length > 1 ? [partners[0], id, ...partners.slice(1)] : [id, ...partners];
-    const kids = depth >= MAX_DOWN ? [] : ix.children(id).filter((c) => !path.includes(c.id));
-    // In tile order so lines don't cross; children with nobody else known hang from the person alone.
-    const groups = unit
-      .map((who) => ({
-        who,
-        blocks: kids
-          .filter((c) => {
-            const other = ix.parents(c.id).find((p) => p.id !== id && unit.includes(p.id))?.id;
-            return (other ?? id) === who;
-          })
-          .map((c) => ({ id: c.id, block: descendants(c.id, depth + 1, [...path, c.id]) })),
-      }))
-      .filter((g) => g.blocks.length);
-    const unitW = unit.length * W + (unit.length - 1) * GX;
-    const kidsW = total(groups.flatMap((g) => g.blocks.map((b) => b.block)));
-    const w = Math.max(unitW, kidsW);
-    const at = (who: string) => (w - unitW) / 2 + unit.indexOf(who) * (W + GX) + W / 2;
-    return {
-      w,
-      unit: at(id),
-      left: (w - unitW) / 2,
-      right: (w + unitW) / 2,
-      draw(x, y) {
-        for (const who of unit) {
-          put(who, x + at(who), y, `${path.join("/")}${who === id ? "" : `+${who}`}`);
-          if (who !== id) lines.push({ d: `M${x + at(id)} ${y + MID}L${x + at(who)} ${y + MID}`, dashed: ix.unionOf(id, who)?.ended });
-        }
-        let kx = x + (w - kidsW) / 2;
-        groups.forEach((g, i) => {
-          // Each couple has its own bar height, so two families never look like one.
-          const barY = y + H + GY / 2 + (i - (groups.length - 1) / 2) * 9;
-          const side = unit.indexOf(g.who) < unit.indexOf(id) ? 1 : -1;
-          const from = g.who === id ? x + at(id) : x + at(g.who) + (side * (W + GX)) / 2;
-          for (const { id: kid, block } of g.blocks) {
-            const cx = block.draw(kx, y + H + GY);
-            elbow(from, g.who === id ? y + H : y + MID, barY, cx, y + H + GY, kid);
-            kx += block.w + GX;
-          }
-        });
-        return x + at(id);
-      },
-    };
-  }
-
-  const me = ix.byId.get(focus);
-  if (!me) return { nodes, lines, width: 0, height: 0 };
-  // Parents first: the person stands under the middle of the couple.
-  const barY = -GY / 2;
-  const row = parentRow(focus, 0, [focus]);
-  const from = drawParents(row, 0, 0);
-  const cx = from.x;
-  const own = descendants(focus, 0, [focus]);
-  own.draw(cx - own.unit, 0);
-  elbow(from.x, from.y, barY, cx, 0, focus);
-  const sibs = ix.siblings(focus);
-  const older = sibs.filter((s) => byBirth(s, me) < 0);
-  const step = W + GX;
-  sibs.forEach((s) => {
-    const i = older.indexOf(s);
-    const sx =
-      i >= 0
-        ? cx - own.unit + own.left - (older.length - i) * step + W / 2
-        : cx - own.unit + own.right + (sibs.indexOf(s) - older.length + 1) * step - W / 2;
-    const half = (kinship(ix, s.id, focus) ?? "").startsWith("Half");
-    put(s.id, sx, 0, `sibling/${s.id}`);
-    elbow(from.x, from.y, barY, sx, 0, s.id, half);
-  });
-
-  // How many close relatives of each tile are not drawn: "there is more here".
-  const drawn = new Set(nodes.map((n) => n.id));
-  const minX = Math.min(...nodes.map((n) => n.x));
-  const minY = Math.min(...nodes.map((n) => n.y));
-  const seen = new Map<string, number>();
-  for (const n of nodes) {
-    n.x -= minX;
-    n.y -= minY;
-    if (!n.id) continue;
-    // Keyed by person, so a tile glides to its new place when someone else takes the middle.
-    const times = seen.get(n.id) ?? 0;
-    seen.set(n.id, times + 1);
-    n.key = times ? `${n.id}/${times}` : n.id;
-    const near = new Set([...ix.parents(n.id), ...ix.children(n.id), ...ix.partners(n.id), ...ix.siblings(n.id)].map((p) => p.id));
-    n.hidden = [...near].filter((id) => !drawn.has(id)).length;
-  }
-  return {
-    nodes,
-    lines: lines.map((l) => ({ ...l, d: shift(l.d, -minX, -minY) })),
-    width: Math.max(...nodes.map((n) => n.x)) + W,
-    height: Math.max(...nodes.map((n) => n.y)) + H,
-  };
-}
-
-// Every number pair in a path is an absolute point.
-const shift = (d: string, dx: number, dy: number) => d.replace(/(-?[\d.]+) (-?[\d.]+)/g, (_, x, y) => `${+x + dx} ${+y + dy}`);
-
 // ---- Branches: each of the four grandparents of `home` has a colour, shared by all their ancestors
 
 // Who belongs to which of the four branches (0-1 the father's side, 2-3 the mother's). An aunt
@@ -422,7 +247,7 @@ export function removePerson(d: TreeData, id: string) {
 }
 
 // Someone we know nothing about: only there to tie brothers and sisters together.
-const isPlaceholder = (d: TreeData, id: string) => {
+export const isPlaceholder = (d: TreeData, id: string) => {
   const p = d.people.find((x) => x.id === id);
   return !!p && !p.first_names && !p.last_name && !p.married_name && !p.nickname && !p.birth && !p.death && !p.notes && !p.member_id && !p.photo_path;
 };
@@ -554,12 +379,40 @@ export function findInTree(people: TreePerson[], name: string): Found {
   return answer(people.filter((p) => full(p).includes(n))) ?? answer(people.filter((p) => n.split(" ").every((w) => words(p).includes(w))));
 }
 
+// "Marie-Louise" and "Marie Louise" are written both ways.
+const given = (s: string | null) => fold(s ?? "").replace(/[\s-]+/g, " ");
+
 // Entries that may be the same person: same first name, and nothing that tells them apart.
-export function lookalikes(people: TreePerson[], p: TreePerson) {
-  const first = (x: TreePerson) => fold(x.first_names ?? "").split(/[\s-]+/)[0];
+// A double name counts whole ("Marie-Louise" isn't "Marie-Christine"), and nobody is their own ancestor.
+export function lookalikes(d: TreeData, p: TreePerson) {
+  const ix = indexTree(d);
+  const usual = (x: TreePerson) => given(x.first_names?.trim().split(/\s+/)[0] ?? null);
   const same = (a: string | null, b: string | null) => !a || !b || fold(a) === fold(b);
   const near = (a: number | null, b: number | null) => !a || !b || Math.abs(a - b) <= 3;
-  return people.filter((x) => x.id !== p.id && first(x) && first(x) === first(p) && same(x.last_name, p.last_name) && near(year(x.birth), year(p.birth)));
+  const line = (a: string, b: string) => ancestorsOf(ix, a).has(b) || ancestorsOf(ix, b).has(a);
+  return d.people.filter(
+    (x) =>
+      x.id !== p.id &&
+      !!usual(x) &&
+      (usual(x) === usual(p) || given(x.first_names) === given(p.first_names)) &&
+      same(x.last_name, p.last_name) &&
+      near(year(x.birth), year(p.birth)) &&
+      !line(x.id, p.id) &&
+      !ix.stepParents(x.id).includes(p) &&
+      !ix.stepParents(p.id).includes(x),
+  );
+}
+
+// Who in the tree a contact's name may be: everyone it matches, and those whose surname
+// isn't known yet ("Marie-Louise Bermond" may be our "Marie-Louise").
+export function namesakes(people: TreePerson[], name: string): TreePerson[] {
+  const found = findInTree(people, name);
+  const n = given(name);
+  const more = people.filter((p) => {
+    const first = given(p.first_names);
+    return first && (n === first || (n.startsWith(`${first} `) && !p.last_name && !p.married_name));
+  });
+  return [...new Set([...(found ? ("hit" in found ? [found.hit] : found.several) : []), ...more])];
 }
 
 // ---- One interview turn, as the connector sends it
@@ -573,6 +426,7 @@ export type TreeInput = {
     parent_kind?: TreeParent["kind"];
     children?: string[];
     siblings?: string[];
+    notes_mode?: "add" | "replace" | "clear";
   } & Partial<Record<"first_names" | "last_name" | "married_name" | "nickname" | "birth" | "birth_place" | "death" | "death_place" | "occupation" | "notes" | "to_check", string>> & {
       sex?: "f" | "m";
       deceased?: boolean;
@@ -636,8 +490,15 @@ export function applyInput(before: TreeData, input: TreeInput, members: SeedMemb
       const v = x[f];
       if (v !== undefined) p[f] = f === "birth" || f === "death" ? date(v, f) : v.trim() || null;
     }
-    // Notes add up over the interview; "" clears them.
-    if (x.notes !== undefined) p.notes = x.notes.trim() ? (p.notes && !p.notes.includes(x.notes.trim()) ? `${p.notes}\n${x.notes.trim()}` : p.notes ?? x.notes.trim()) : null;
+    // Notes add up over the interview. Losing some takes an explicit mode: an empty text alone does nothing.
+    const note = x.notes?.trim();
+    if (x.notes_mode === "clear") {
+      if (note) throw new Error(`notes_mode "clear" empties the notes of ${describe(p)}: leave notes out, or use "replace". Nothing was saved.`);
+      p.notes = null;
+    } else if (x.notes_mode === "replace") {
+      if (!note) throw new Error(`notes_mode "replace" needs the new notes of ${describe(p)}. To empty them, use "clear". Nothing was saved.`);
+      p.notes = note;
+    } else if (note && !p.notes?.includes(note)) p.notes = p.notes ? `${p.notes}\n${note}` : note;
     if (x.sex) p.sex = x.sex;
     if (x.deceased !== undefined) p.deceased = x.deceased;
     if (p.death) p.deceased = true;
@@ -679,7 +540,8 @@ export function applyInput(before: TreeData, input: TreeInput, members: SeedMemb
     updated: diff.changedPeople.map(describe),
     matched: Object.fromEntries(matched),
     odd: oddities(d, touched),
-    maybeSame: diff.newPeople.flatMap((p) => lookalikes(d.people, p).map((x) => `${describe(p)} ↔ ${describe(x)}`)),
+    // Two newcomers who look alike are one pair, not two.
+    maybeSame: diff.newPeople.flatMap((p, i) => lookalikes(d, p).filter((x) => !diff.newPeople.slice(0, i).includes(x)).map((x) => `${describe(p)} ↔ ${describe(x)}`)),
   };
 }
 
