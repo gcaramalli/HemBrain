@@ -27,6 +27,8 @@ family to use. Nothing to configure in Vercel.
 transcript afterwards: it creates and completes the tiles, links parents, couples and siblings, keeps the stories with who
 told them, and suggests the next question. Say who is speaking, birth names rather than married names, and "around 1932" when
 nobody is sure. The tree in the app (Home → Family tree) updates while you talk; its "To ask" tab lists what is missing.
+Say who you are interviewing ("I'm asking Odette"): the questions Hem suggests then stay on their side of the family. "Show me
+our direct line" or "what's missing on my mother's side?" gives the ancestors generation by generation.
 
 ## Set up (each person, once)
 

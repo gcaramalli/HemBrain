@@ -1429,4 +1429,10 @@ export const sv: Record<string, string> = {
   "Married {name}": "Gifte sig med {name}",
   "Together with {name}": "Tillsammans med {name}",
   "Birth of {name}": "{name} föddes",
+  "The whole family": "Hela familjen",
+  "Direct line": "Rak linje",
+  "+ 1 brother or sister": "+ 1 syskon",
+  "+ {n} brothers and sisters": "+ {n} syskon",
+  "Fold": "Fäll ihop",
+  "Add a parent": "Lägg till en förälder",
 };

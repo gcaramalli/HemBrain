@@ -113,12 +113,17 @@ Rules of thumb:
   `tree_date`): `1932`, `1932-05-14`, `~1932` about, `<` before, `>` after. A person with no name = an unknown parent tying
   siblings together, replaced for all of them when a real parent is linked. All logic is in `src/lib/family-tree.ts`, shared by
   app and connector: change a copy (`linkParent`, `linkSiblings`, `mergePeople`…), then `saveTree(diffTree(before, after))`;
-  also layout, kinship words, `questions()` (what is left to ask) and `oddities()`. The drawing is centred on one person
-  (ancestors up, descendants down, siblings beside; "+n" = relatives not drawn), a kid by default. It opens on the
-  whole tree (faces and first names; names and years once zoomed past `FAR`). Colours = `branchesOf()`: one per grandparent of
+  also kinship words, `questions()` (what is left to ask) and `oddities()`. **Direct line** = `src/lib/family-line.ts`
+  (never stored): `directLine()` gives places with Sosa numbers (root 1, father 2n, mother 2n + 1), birth links only
+  unless asked, empty places included, loops cut; `interviewQuestions()` = at most 5 people to ask someone about, on their
+  and their partner's line. The drawing (`src/lib/tree-layout.ts`, packed row by row) starts from one person, a kid by
+  default, in two views: **direct line** (default: empty places to tap, an ancestor's brothers and sisters folded behind a
+  counter) and **the whole family** (everyone related; "+n" = relatives not drawn). It opens on the
+  whole drawing (faces and first names; names and years once zoomed past `FAR`). Colours = `branchesOf()`: one per grandparent of
   the kid (`--branch-0…3`, father's side cool, mother's warm), the same whoever is in the middle; chips above jump to each
   grandparent. A person's sheet: portrait, stories first, then a timeline of their own dates. Portraits in the private
-  `tree` bucket at `<family_id>/<person_id>/`. Connector: `get_family_tree`, `update_family_tree` (one interview answer = one
+  `tree` bucket at `<family_id>/<person_id>/`. Connector: `get_family_tree` (`line` / `root` / `side` / `through` = the
+  direct line, `interviewee` = whose questions), `update_family_tree` (one interview answer = one
   call, refused as a whole when a name is ambiguous), `fix_family_tree` (merge, unlink, remove, stories).
 - `private_boards` / `private_items` — each account's private space (top of the Me tab, `src/components/private-space.tsx`): tiles that are a
   list, a note or gift ideas (`private_items.person` / `occasion`, grouped by person; tiles show no content preview), RLS on `profile_id = auth.uid()` so nobody else sees them, not even the admin. Not exposed through the

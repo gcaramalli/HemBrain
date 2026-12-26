@@ -20,6 +20,7 @@ import { findByName, HISTORY_DAYS, meetingAgenda, nextMeetingDate, peopleSummary
 import { isEqual, settleUp } from "@/lib/expenses";
 import { BASE_CURRENCY, normSymbol, sortTx, summarize, TX_KIND_IDS, txKey, type Holding, type PortfolioPrice, type PortfolioTx } from "@/lib/portfolio";
 import { deadlines, nextRenewal, PAPER_CATEGORIES, PAPER_CATEGORY_IDS, PERIOD_IDS, upcomingDeadlines, yearlyCost } from "@/lib/papers";
+import { byGeneration, directLine, interviewQuestions, interviewStarts, type LineQuestion, type Place } from "@/lib/family-line";
 import type { KidClothes, KidSleep, Paper, Person, TreeData, TreePerson, WorkItem, WorkMeeting, WorkPerson, WorkProject } from "@/lib/types";
 
 // Tools exposed to Claude through the family connector. Every query is
@@ -82,8 +83,13 @@ Routing:
   Give sex when the words say it (mother, uncle, "il"). Only what was said: never guess a date, a place or a link. "About 1932" → ~1932;
   hesitation or two versions → put it in to_check. Anecdotes, jobs, wars, how they met → stories, in the words used,
   with told_by = who told it. Notes add up; to correct or empty them use notes_mode replace / clear. After saving, confirm in a line or two (point out anything in "odd" or "maybe_same"), then
-  offer the next one or two questions: first what they were just talking about, then get_family_tree's to_ask. One
+  offer the next one or two questions: first what they were just talking about, then next_to_ask. During
+  an interview always pass interviewee (their id): the questions are then about their own ancestors and their husband's
+  or wife's, not the other side of the family; brothers, sisters and cousins only if asked for (collaterals). to_check is
+  free text: once an answer settles it, rewrite or empty it, or it will be asked again. One
   short open question at a time, let the person talk; don't press on a painful subject.
+  "Our direct line", "how far back do we go on my mother's side", "what's missing above Odette": get_family_tree with
+  line: true (root = the user by default, or a kid; side, or through = an ancestor). Say how many are known per generation.
   Relatives we see and buy gifts for also belong in remember / set_person; the tree is for who is whose and the past.
 - Travels ("we went to Lisbon in July with Jennie", "Jenny has been to Japan", "where haven't we been?", "when did I
   last go to London?", trip ideas): get_travels (countries per person + the trips timeline). A dated trip → add_trips
@@ -539,6 +545,45 @@ function findOne(tree: TreeData, name: string) {
   if (found && "hit" in found) return found.hit;
   if (found) throw new Error(`Several people match "${name}": ${found.several.map((p) => `${treeName(p)} ${lifespan(p)} (id ${p.id})`).join("; ")}. Ask which one, then pass the id.`);
   throw new Error(`Nobody called "${name}" in the tree. There: ${tree.people.slice(0, 60).map(treeName).join(", ") || "nobody yet"}.`);
+}
+
+const lineAsk = (list: LineQuestion[]) =>
+  list.map((q) => ({ id: q.person.id, who: treeName(q.person), missing: q.gaps.filter((g) => g !== "to_check"), to_check: q.check ?? undefined, collateral: q.collateral }));
+
+const GENERATIONS = ["root", "parents", "grandparents", "great-grandparents"];
+
+// get_family_tree with line: the root's ancestors by generation, whole or above a side / a person.
+function readLine(tree: TreeData, rootId: string, opts: { side?: "father" | "mother"; through?: string; adoptive?: boolean }) {
+  const root = tree.people.find((p) => p.id === rootId)!;
+  const places = directLine(tree, rootId, { adoptive: opts.adoptive });
+  let from = [1];
+  if (opts.side) {
+    from = [opts.side === "father" ? 2 : 3];
+    if (!places.find((p) => p.sosa === from[0])?.person) throw new Error(`The ${opts.side} of ${treeName(root)} isn't in the tree yet.`);
+  } else if (opts.through) {
+    const who = findOne(tree, opts.through);
+    from = places.filter((p) => p.person?.id === who.id).map((p) => p.sosa);
+    if (!from.length) throw new Error(`${treeName(who)} isn't a direct ancestor of ${treeName(root)}. For their own ancestors, pass root: ${who.id}.`);
+  }
+  const place = (p: Place) => (p.sosa % 2 ? "mother" : "father");
+  return {
+    root: { id: root.id, name: treeName(root) },
+    from: from[0] === 1 ? undefined : from.map((n) => ({ sosa: n, name: treeName(places.find((p) => p.sosa === n)!.person!) })),
+    generations: byGeneration(places, from).map((g) => ({
+      generation: g.generation,
+      name: GENERATIONS[g.generation],
+      known: `${g.known.length}/${g.total}`,
+      different_people: g.people < g.known.length ? g.people : undefined,
+      people: g.known.map((p) => ({
+        sosa: p.sosa,
+        id: p.person!.id,
+        name: treeName(p.person!),
+        dates: lifespan(p.person!) || undefined,
+        father_or_mother_unsure: p.unsure,
+      })),
+      empty: g.empty.length ? g.empty.map((p) => ({ sosa: p.sosa, missing: `${place(p)} of ${treeName(p.child!)}`, child_id: p.child!.id })) : undefined,
+    })),
+  };
 }
 
 export function registerTools(server: McpServer) {
@@ -1334,14 +1379,37 @@ export function registerTools(server: McpServer) {
     {
       title: "Read the family tree",
       description:
-        "The family tree. No name = everyone (id, name, dates, parents, partners) and to_ask: what is still missing, closest generations first, to lead an interview. With a name (or id) = everything about that person: places, job, relatives, stories and who told them. Read it before update_family_tree.",
-      inputSchema: z.object({ name: z.string().optional().describe("Name or id; leave out for the whole tree") }),
+        "The family tree. No name = everyone (id, name, dates, parents, partners) and to_ask: what is still missing, closest generations first, to lead an interview. With a name (or id) = everything about that person: places, job, relatives, stories and who told them. Read it before update_family_tree. With line = only the direct line (a root, their parents, grandparents…; no brothers, sisters, uncles or cousins), by generation: how many are known out of how many (2, 4, 8, 16…), Sosa numbers (root 1, father 2n, mother 2n + 1) and the empty places. With interviewee = at most 5 people to ask that person about: their own ancestors and their husband's or wife's, closest first.",
+      inputSchema: z.object({
+        name: z.string().optional().describe("Name or id; leave out for the whole tree"),
+        line: z.boolean().optional().describe("true = the direct line instead of the whole tree"),
+        root: z.string().optional().describe("With line: whose ancestors, name or id. Default: name, else the user"),
+        side: z.enum(["father", "mother"]).optional().describe("With line: only the root's father's side, or mother's"),
+        through: z.string().optional().describe("With line: only this ancestor of the root and their own ancestors, name or id"),
+        include_adoptive: z.boolean().optional().describe("With line: adoptive parents fill the places left by unknown birth parents. Default: birth links only"),
+        interviewee: z.string().optional().describe("Who is being interviewed, name or id: to_ask is then about their side of the family"),
+        collaterals: z.boolean().optional().describe("With interviewee or line: to_ask also covers brothers, sisters, uncles, cousins. Only when asked for"),
+      }),
     },
-    async ({ name }) => {
+    async ({ name, line, root, side, through, include_adoptive, interviewee, collaterals }) => {
       const tree = await loadTree(createAdminClient(), familyId());
+      if (side && through) throw new Error("Pass side or through, not both.");
+      const asked = interviewee?.trim() ? findOne(tree, interviewee) : null;
       const ix = indexTree(tree);
       const brief = (p: (typeof tree.people)[number]) => ({ id: p.id, name: treeName(p), dates: lifespan(p) || undefined });
       const speaker = await speakerInTree(tree);
+      if (tree.people.length && (line || root || side || through)) {
+        const who = root?.trim() || name?.trim();
+        const rootId = who ? findOne(tree, who).id : speaker;
+        if (!rootId) throw new Error("You aren't in the tree yet: pass root, the name or id of the person to start from.");
+        const read = readLine(tree, rootId, { side, through, adoptive: include_adoptive });
+        const above = read.from ? read.generations[0].people.map((p) => p.id) : [rootId];
+        return text({
+          ...read,
+          interviewee: asked ? treeName(asked) : undefined,
+          to_ask: lineAsk(interviewQuestions(tree, asked ? interviewStarts(tree, asked.id) : above, { collaterals })),
+        });
+      }
       if (name?.trim()) {
         const p = findOne(tree, name);
         const { id, photo_path, member_id, ...facts } = p;
@@ -1367,6 +1435,7 @@ export function registerTools(server: McpServer) {
       }
       if (!tree.people.length) return text("The tree is empty. The first update_family_tree also adds the family's own members (kids under their parents). Start from the speaker: their parents, then the grandparents.");
       const ask = questions(tree);
+      const interview = asked ? lineAsk(interviewQuestions(tree, interviewStarts(tree, asked.id), { collaterals })) : null;
       return text({
         people: tree.people.map((p) => ({
           ...brief(p),
@@ -1379,8 +1448,9 @@ export function registerTools(server: McpServer) {
           stories: tree.stories.filter((s) => s.person_ids.includes(p.id)).length || undefined,
         })),
         speaker_id: speaker ?? undefined,
-        to_ask: ask.slice(0, 25).map((q) => ({ id: q.person.id, who: treeName(q.person), to_check: q.check ?? undefined, missing: q.gaps })),
-        to_ask_total: ask.length,
+        interviewee: asked ? treeName(asked) : undefined,
+        to_ask: interview ?? ask.slice(0, 25).map((q) => ({ id: q.person.id, who: treeName(q.person), to_check: q.check ?? undefined, missing: q.gaps })),
+        to_ask_total: interview ? undefined : ask.length,
       });
     },
   );
@@ -1446,14 +1516,19 @@ export function registerTools(server: McpServer) {
           )
           .max(40)
           .optional(),
-        told_by: z.string().max(120).optional().describe("Who told all this (the person interviewed), for the stories"),
+        told_by: z.string().max(120).optional().describe("Who told all this (the person interviewed), for the stories; also who next_to_ask is for when that name is only one person's"),
+        interviewee: z.string().max(200).optional().describe("Who is being interviewed, name or id: next_to_ask is then about their ancestors and their husband's or wife's"),
+        collaterals: z.boolean().optional().describe("next_to_ask also covers brothers, sisters, uncles, cousins. Only when asked for"),
       }),
     },
-    async (input) => {
+    async ({ interviewee, collaterals, ...input }) => {
       const db = createAdminClient();
       const [tree, members] = await Promise.all([loadTree(db, familyId()), treeMembers()]);
       const r = applyInput(tree, input, members, workToday());
       await saveTree(db, familyId(), r.diff, createdBy());
+      // Everything is saved by now: an unclear name here only means more general questions.
+      const asked = findInTree(r.after.people, interviewee ?? input.told_by ?? "");
+      const who = asked && "hit" in asked ? asked.hit : null;
       return text({
         created: r.created,
         updated: r.updated,
@@ -1463,7 +1538,9 @@ export function registerTools(server: McpServer) {
         stories_saved: r.diff.stories.length || undefined,
         odd: r.odd.length ? r.odd : undefined,
         maybe_same: r.maybeSame.length ? { pairs: r.maybeSame, next: "Ask; if it is the same person, fix_family_tree with action merge." } : undefined,
-        next_to_ask: questions(r.after).slice(0, 5).map((q) => ({ who: treeName(q.person), id: q.person.id, to_check: q.check ?? undefined, missing: q.gaps })),
+        interviewee: who ? treeName(who) : undefined,
+        interviewee_unclear: !who && (interviewee || input.told_by) ? "next_to_ask covers the whole family: pass interviewee with the id of the person interviewed." : undefined,
+        next_to_ask: who ? lineAsk(interviewQuestions(r.after, interviewStarts(r.after, who.id), { collaterals })) : questions(r.after).slice(0, 5).map((q) => ({ who: treeName(q.person), id: q.person.id, to_check: q.check ?? undefined, missing: q.gaps })),
       });
     },
   );
