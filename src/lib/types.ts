@@ -158,8 +158,22 @@ export type TreeStory = {
   told_on: string | null;
   created_at: string;
 };
-// A photo of the album (tree_photos), shown on the page of everyone in it.
-export type TreePhoto = { id: string; person_ids: string[]; caption: string | null; taken: string | null; place: string | null; created_at: string };
+// A photo or scanned document of the album (tree_photos), shown on the page of everyone in it and
+// under the stories it illustrates. Without files it is waiting for its image.
+export type TreePhoto = {
+  id: string;
+  person_ids: string[];
+  story_ids: string[];
+  kind: "photo" | "document";
+  title: string | null;
+  caption: string | null;
+  taken: string | null;
+  place: string | null;
+  source: string | null;
+  created_at: string;
+  files: TreePhotoFile[]; // its pages, in order
+};
+export type TreePhotoFile = { id: string; photo_id: string; position: number; original_path: string | null; screen_path: string; thumb_path: string };
 export type TreeData = { people: TreePerson[]; parents: TreeParent[]; unions: TreeUnion[]; stories: TreeStory[] };
 
 export type List = { id: string; name: string; kind: "grocery" | "todo"; position: number };

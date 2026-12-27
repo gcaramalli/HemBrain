@@ -7,7 +7,8 @@ import { PageHeader } from "./page-header";
 import { Sheet } from "./sheet";
 import { useToast } from "./toast";
 import { branchPaint, PersonDetail, PersonForm, TreeFace, type Relation } from "./tree-person";
-import { PhotoDetail, PhotoGrid, useAlbum } from "./tree-photos";
+import { photoName, PhotoDetail, PhotosTab } from "./tree-photos";
+import { useAlbum, useSigned } from "./use-album";
 import {
   addPerson,
   branchesOf,
@@ -34,8 +35,9 @@ const TABLES = ["tree_people", "tree_parents", "tree_unions", "tree_stories"];
 const ZOOMS = { min: 0.22, max: 1.4 };
 const FAR = 0.62; // under this zoom a tile is only a face and a first name
 
-// from = whose page the photo was opened from: closing it goes back there.
-type Open = { id: string } | { photo: string; from?: string } | { add: Relation; to: string | null };
+// from = whose page the photo was opened from: closing it goes back there. next = others just
+// added with it (empty = it was the last one; none = it isn't new).
+type Open = { id: string } | { photo: string; from?: string; next?: string[] } | { add: Relation; to: string | null };
 
 // The family tree: someone's direct line (parents, grandparents…), or the whole
 // family around them. Tap a tile for the details, an empty place to fill it. Fills up live while someone talks to Hem.
@@ -47,7 +49,6 @@ export function FamilyTree() {
   const [tab, setTab] = useState<"tree" | "people" | "photos" | "ask">("tree");
   const [picked, setPicked] = useState<string | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
-  const [photos, setPhotos] = useState<Record<string, string>>({});
   const album = useAlbum();
   const focusKey = `tree-focus:${profile.id}`;
 
@@ -80,16 +81,7 @@ export function FamilyTree() {
     };
   }, [supabase, load, focusKey]);
 
-  // Signed links to the portraits, asked again only when the set changes.
-  const paths = (data?.people ?? []).map((p) => p.photo_path).filter(Boolean).sort().join("\n");
-  useEffect(() => {
-    if (!paths) return;
-    supabase.storage
-      .from("tree")
-      .createSignedUrls(paths.split("\n"), 6 * 3600)
-      .then(({ data }) => setPhotos(Object.fromEntries((data ?? []).flatMap((x) => (x.path && x.signedUrl ? [[x.path, x.signedUrl]] : [])))));
-  }, [supabase, paths]);
-
+  const photos = useSigned((data?.people ?? []).flatMap((p) => p.photo_path ?? []));
   const tree = data ?? EMPTY_TREE;
   const ix = useMemo(() => indexTree(tree), [tree]);
   const ofMember = (id?: string) => tree.people.find((p) => p.member_id === id && id)?.id;
@@ -155,6 +147,7 @@ export function FamilyTree() {
 
   const current = open && "id" in open ? ix.byId.get(open.id) : undefined;
   const photo = open && "photo" in open ? album.photos.find((p) => p.id === open.photo) : undefined;
+  const next = open && "photo" in open ? open.next : undefined;
   const closePhoto = () => setOpen(open && "photo" in open && open.from ? { id: open.from } : null);
   const empty = data && data.people.length === 0;
 
@@ -207,18 +200,15 @@ export function FamilyTree() {
           )}
           {tab === "people" && <PeopleList data={tree} photos={photos} paint={paint} onOpen={(id) => setOpen({ id })} />}
           {tab === "photos" && (
-            <div className="flex flex-col gap-3">
-              <p className="text-sm text-muted">{t("Tag everyone in a photo: it then shows on each of their pages.")}</p>
-              <PhotoGrid album={album} photos={album.photos} people={[]} onOpen={(id) => setOpen({ photo: id })} />
-            </div>
+            <PhotosTab album={album} onOpen={(id) => setOpen({ photo: id })} onAdded={([first, ...next]) => setOpen({ photo: first, next })} />
           )}
           {tab === "ask" && <ToAsk data={tree} onOpen={(id) => setOpen({ id })} />}
         </>
       )}
 
-      <Sheet open={!!open && ("add" in open || !!current || !!photo)} onClose={photo ? closePhoto : () => setOpen(null)} title={photo ? t("Photo") : current ? treeName(current) : t("New person")}>
+      <Sheet open={!!open && ("add" in open || !!current || !!photo)} onClose={photo ? closePhoto : () => setOpen(null)} title={photo ? photoName(photo, t) : current ? treeName(current) : t("New person")}>
         {photo && (
-          <PhotoDetail key={photo.id} photo={photo} album={album} people={tree.people} ix={ix} portraits={photos} paint={paint} onPerson={(id) => setOpen({ id })} onClose={closePhoto} />
+          <PhotoDetail key={photo.id} photo={photo} album={album} people={tree.people} stories={tree.stories} ix={ix} portraits={photos} paint={paint} fresh={!!next} left={next?.length ?? 0} onPerson={(id) => setOpen({ id })} onNext={() => next?.length && setOpen({ ...open, photo: next[0], next: next.slice(1) })} onClose={closePhoto} />
         )}
         {current && (
           <PersonDetail
@@ -229,6 +219,7 @@ export function FamilyTree() {
             mine={mine}
             album={album}
             onPhoto={(id) => setOpen({ photo: id, from: current.id })}
+            onAdded={([first, ...next]) => setOpen({ photo: first, from: current.id, next })}
             photos={photos}
             paint={paint}
             centered={current.id === focus}

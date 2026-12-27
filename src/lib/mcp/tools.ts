@@ -21,7 +21,7 @@ import { findByName, HISTORY_DAYS, meetingAgenda, nextMeetingDate, peopleSummary
 import { isEqual, settleUp } from "@/lib/expenses";
 import { BASE_CURRENCY, normSymbol, sortTx, summarize, TX_KIND_IDS, txKey, type Holding, type PortfolioPrice, type PortfolioTx } from "@/lib/portfolio";
 import { appUrl } from "@/lib/digest";
-import { PHOTO_LINK_HOURS, treePhotoPath } from "@/lib/tree-photos";
+import { PHOTO_LINK_HOURS } from "@/lib/tree-photos";
 import { deadlines, nextRenewal, PAPER_CATEGORIES, PAPER_CATEGORY_IDS, PERIOD_IDS, upcomingDeadlines, yearlyCost } from "@/lib/papers";
 import { byGeneration, directLine, interviewQuestions, interviewStarts, type LineQuestion, type Place } from "@/lib/family-line";
 import type { KidClothes, KidSleep, Paper, Person, TreeData, TreePerson, WorkItem, WorkMeeting, WorkPerson, WorkProject } from "@/lib/types";
@@ -1655,8 +1655,6 @@ export function registerTools(server: McpServer) {
       const who = [...new Set(people.map((n) => findOne(tree, n).id))];
       if (portrait && who.length !== 1) throw new Error("portrait needs exactly one person in people.");
       const upload_key = randomBytes(24).toString("base64url");
-      // Links nobody used are dropped after a day.
-      await db.from("tree_photos").delete().eq("family_id", familyId()).not("upload_key", "is", null).lt("created_at", new Date(Date.now() - PHOTO_LINK_HOURS * 3600e3).toISOString());
       const { data, error } = await db
         .from("tree_photos")
         .insert({ family_id: familyId(), person_ids: who, caption: caption?.trim() || null, taken: photoDate(taken), place: place?.trim() || null, as_portrait: portrait, upload_key, created_by: createdBy() })
@@ -1665,11 +1663,11 @@ export function registerTools(server: McpServer) {
       if (error) throw new Error(error.message);
       return text({
         photo_id: data.id,
-        status: "waiting for the picture: nothing shows in the app until the file arrives",
+        status: "waiting for its image, in the app under Family tree → Photos",
         in_it: who.map((id) => treeName(tree.people.find((p) => p.id === id)!)),
         link: `${appUrl()}/photo/${upload_key}`,
         send_it_yourself: `If the photo is a file you can reach (an attachment in your sandbox) and you can run commands: shrink it to a JPEG under 4 MB, then: curl -sS --fail-with-body -X PUT -H "Content-Type: image/jpeg" --data-binary @photo.jpg ${appUrl()}/api/tree-photo/${upload_key}`,
-        otherwise: `If you can't, or the network refuses, give the user the link: they choose the photo there, everything else is filled in. It works once, for ${PHOTO_LINK_HOURS} hours. Never say the photo is added before the file was accepted.`,
+        otherwise: `If you can't, or the network refuses, give the user the link: they choose the photo there, everything else is filled in. It works once, for ${PHOTO_LINK_HOURS} hours; after that, they add the image in the app, Family tree → Photos → Waiting for their image. Never say the photo is added before the file was accepted.`,
       });
     },
   );
@@ -1678,7 +1676,7 @@ export function registerTools(server: McpServer) {
     "get_tree_photos",
     {
       title: "Photos of the family tree",
-      description: "The photos in the family tree's album: who is in them, caption, date, place, and a link to see each one (valid an hour). Filter on a person, or on photos with nobody tagged yet (untagged). Newest first.",
+      description: "The photos in the family tree's album: who is in them, caption, date, place, and links to see each of its pages (valid 10 minutes; none = the image is still to come). Filter on a person, or on photos with nobody tagged yet (untagged). Newest first.",
       inputSchema: z.object({ person: z.string().optional().describe("Name or id"), untagged: z.boolean().default(false), limit: z.number().int().min(1).max(50).default(20) }),
     },
     async ({ person, untagged = false, limit = 20 }) => {
@@ -1690,8 +1688,11 @@ export function registerTools(server: McpServer) {
       if (error) throw new Error(error.message);
       const all = (data ?? []).filter((x) => !untagged || x.person_ids.length === 0);
       const shown = all.slice(0, limit);
-      const links = shown.length ? (await db.storage.from("tree").createSignedUrls(shown.map((x) => treePhotoPath(familyId(), x.id)), 3600)).data : [];
-      return text({ total: all.length, photos: shown.map((x, i) => ({ id: x.id, in_it: taggedNames(tree, x.person_ids), caption: x.caption ?? undefined, taken: x.taken ?? undefined, place: x.place ?? undefined, added: x.created_at.slice(0, 10), see: links?.[i]?.signedUrl ?? undefined })) });
+      const { data: files } = shown.length ? await db.from("tree_photo_files").select("photo_id, screen_path").eq("family_id", familyId()).in("photo_id", shown.map((x) => x.id)).order("position") : { data: [] };
+      const pages = files ?? [];
+      const links = pages.length ? ((await db.storage.from("tree").createSignedUrls(pages.map((f) => f.screen_path), 600)).data ?? []) : [];
+      const see = (id: string) => pages.flatMap((f, i) => (f.photo_id === id && links[i]?.signedUrl ? [links[i].signedUrl] : []));
+      return text({ total: all.length, photos: shown.map((x) => ({ id: x.id, in_it: taggedNames(tree, x.person_ids), caption: x.caption ?? undefined, taken: x.taken ?? undefined, place: x.place ?? undefined, added: x.created_at.slice(0, 10), see: see(x.id) })) });
     },
   );
 

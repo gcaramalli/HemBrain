@@ -1,184 +1,175 @@
 "use client";
 
-import { ImagePlus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, FileText, ImagePlus } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmButton } from "./confirm-button";
 import { useFamily } from "./family-context";
+import { PhotoViewer } from "./photo-viewer";
 import { TreeFace } from "./tree-person";
+import type { Album } from "./use-album";
 import { dateInput, lifespan, parseTreeDate, treeDateText, treeName, type TreeIndex } from "@/lib/family-tree";
 import { matches } from "@/lib/people";
-import { shrinkPhoto, UnreadablePhoto } from "@/lib/shrink-photo";
-import type { TreePerson, TreePhoto } from "@/lib/types";
+import { storyPreview } from "@/lib/tree-stories";
+import type { TreePerson, TreePhoto, TreeStory } from "@/lib/types";
 
-const COLUMNS = "id, person_ids, caption, taken, place, created_at";
-const SIGNED = 6 * 3600;
+// HEIC named on purpose: otherwise an iPhone sends a converted copy instead of the original.
+const ACCEPT = "image/*,image/heic,image/heif";
 
-export type Album = ReturnType<typeof useAlbum>;
+export const photoName = (p: TreePhoto, t: ReturnType<typeof useFamily>["t"]) => p.title ?? p.caption ?? (p.kind === "document" ? t("Document") : t("Photo"));
 
-// The tree's photos, each tagged with everyone who is in it.
-export function useAlbum() {
-  const { supabase, family, t } = useFamily();
-  const [photos, setPhotos] = useState<TreePhoto[]>([]);
-  const [thumbs, setThumbs] = useState<Record<string, string>>({});
-  const [error, setError] = useState<string | null>(null);
-  const [left, setLeft] = useState(0); // photos still being sent
-  const path = useCallback((id: string, small = false) => `${family.id}/photos/${id}${small ? "-s" : ""}.jpg`, [family.id]);
-
-  const load = useCallback(async () => {
-    const { data, error } = await supabase.from("tree_photos").select(COLUMNS).eq("family_id", family.id).is("upload_key", null).order("created_at", { ascending: false });
-    if (error) return setError(error.message);
-    setPhotos((data ?? []) as TreePhoto[]);
-  }, [supabase, family.id]);
-
-  useEffect(() => {
-    load();
-    let timer: ReturnType<typeof setTimeout>;
-    const channel = supabase
-      .channel("tree-photos")
-      .on("postgres_changes", { event: "*", schema: "public", table: "tree_photos" }, () => {
-        clearTimeout(timer);
-        timer = setTimeout(load, 400);
-      })
-      .subscribe();
-    return () => {
-      clearTimeout(timer);
-      supabase.removeChannel(channel);
-    };
-  }, [supabase, load]);
-
-  // Signed links to the small copies, asked again only when the set changes.
-  const ids = photos.map((p) => p.id).sort().join("\n");
-  useEffect(() => {
-    if (!ids) return;
-    const list = ids.split("\n");
-    supabase.storage
-      .from("tree")
-      .createSignedUrls(list.map((id) => path(id, true)), SIGNED)
-      .then(({ data }) => setThumbs(Object.fromEntries((data ?? []).flatMap((x, i) => (x.signedUrl ? [[list[i], x.signedUrl]] : [])))));
-  }, [supabase, ids, path]);
-
-  // Sends the files one by one, tagged with `people`. Returns the ids of those that made it.
-  async function add(files: File[], people: string[]) {
-    const made: string[] = [];
-    let problem: string | null = null;
-    const bucket = supabase.storage.from("tree");
-    setError(null);
-    setLeft(files.length);
-    for (const [i, file] of files.entries()) {
-      const id = crypto.randomUUID();
-      const both = [path(id), path(id, true)];
-      try {
-        const [large, small] = await shrinkPhoto(file, 2000, 480);
-        for (const [k, blob] of [large, small].entries()) {
-          const { error } = await bucket.upload(both[k], blob, { contentType: "image/jpeg" });
-          if (error) throw error;
-        }
-        const { error } = await supabase.from("tree_photos").insert({ id, family_id: family.id, person_ids: people });
-        if (error) throw error;
-        made.push(id);
-      } catch (e) {
-        // Which one of the two it is changes what to do about it.
-        problem = e instanceof UnreadablePhoto ? t("This photo can't be read. Try another one, or a JPEG.") : `${t("The photo couldn't be sent.")} ${(e as Error).message}`;
-        await bucket.remove(both).catch(() => {});
-      }
-      setLeft(files.length - i - 1);
-    }
-    await load();
-    setError(problem);
-    return made;
-  }
-
-  async function update(id: string, fields: Partial<TreePhoto>): Promise<string | null> {
-    const { error } = await supabase.from("tree_photos").update(fields).eq("id", id);
-    if (!error) setPhotos((all) => all.map((p) => (p.id === id ? { ...p, ...fields } : p)));
-    return error?.message ?? null;
-  }
-
-  async function remove(id: string): Promise<string | null> {
-    const { error } = await supabase.from("tree_photos").delete().eq("id", id);
-    if (error) return error.message;
-    setPhotos((all) => all.filter((p) => p.id !== id));
-    await supabase.storage.from("tree").remove([path(id), path(id, true)]);
-    return null;
-  }
-
-  const open = useCallback(async (id: string) => (await supabase.storage.from("tree").createSignedUrl(path(id), SIGNED)).data?.signedUrl ?? null, [supabase, path]);
-  return { photos, thumbs, error, left, add, update, remove, open };
+function FilePick({ label, disabled, className, onFiles }: { label: React.ReactNode; disabled?: boolean; className: string; onFiles: (files: File[]) => void }) {
+  return (
+    <label className={`${className} ${disabled ? "opacity-60" : "cursor-pointer"} focus-within:outline-2 focus-within:outline-offset-2`}>
+      {label}
+      <input
+        type="file"
+        accept={ACCEPT}
+        multiple
+        className="sr-only"
+        disabled={disabled}
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          e.target.value = ""; // the same photo can be picked again
+          if (files.length) onFiles(files);
+        }}
+      />
+    </label>
+  );
 }
 
-// Small copies side by side, and the way to add more. `people` = who new ones are tagged with.
-export function PhotoGrid({ album, photos, people, onOpen }: { album: Album; photos: TreePhoto[]; people: string[]; onOpen: (id: string) => void }) {
+// What is being sent, and what couldn't be.
+export function SendStatus({ album }: { album: Album }) {
   const { t } = useFamily();
-  const sending = album.left > 0;
+  const { sending, failed, error } = album;
+  if (!sending && !error) return null;
   return (
-    <div className="flex flex-col gap-2">
-      <div className="grid grid-cols-3 gap-2">
-        <label className={`grid aspect-square place-items-center rounded-2xl border-2 border-dashed border-border p-2 text-center text-sm text-muted ${sending ? "" : "cursor-pointer"}`}>
-          <span className="flex flex-col items-center gap-1.5">
-            <ImagePlus size={24} />
-            <span role="status">{sending ? t("{n} to send…", { n: album.left }) : t("Add photos")}</span>
-          </span>
-          <input
-            type="file"
-            accept="image/*"
-            multiple
-            className="sr-only"
-            disabled={sending}
-            onChange={async (e) => {
-              const files = [...(e.target.files ?? [])];
-              e.target.value = ""; // the same photo can be picked again
-              if (!files.length) return;
-              const made = await album.add(files, people);
-              // A single one: straight to who else is in it.
-              if (made.length === 1) onOpen(made[0]);
-            }}
-          />
-        </label>
-        {photos.map((p) => (
-          <button key={p.id} onClick={() => onOpen(p.id)} aria-label={p.caption ?? t("Photo")} className="relative aspect-square overflow-hidden rounded-2xl bg-accent-soft">
-            {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed link, nothing to optimise */}
-            {album.thumbs[p.id] && <img src={album.thumbs[p.id]} alt="" loading="lazy" className="h-full w-full object-cover" />}
-            {p.person_ids.length === 0 && <span className="absolute inset-x-1 bottom-1 truncate rounded-full bg-foreground px-2 py-1 text-xs font-semibold leading-none text-background">{t("Who is it?")}</span>}
-          </button>
-        ))}
-      </div>
-      {album.error && <p className="text-sm text-danger">{album.error}</p>}
+    <div role="status" className="flex flex-col gap-2 text-sm">
+      {sending && (
+        <>
+          <span className="text-muted">{t("Sending… keep the app open.")}</span>
+          <progress className="h-2 w-full accent-foreground" value={sending.done} max={sending.total} aria-label={t("Sending… keep the app open.")} />
+        </>
+      )}
+      {!sending && error && <span className="text-danger">{failed.length > 1 ? t("{n} photos weren't sent.", { n: failed.length }) : ""} {error}</span>}
+      {!sending && failed.length > 0 && <button className="btn-ghost self-start" onClick={album.retry}>{t("Try again")}</button>}
     </div>
   );
 }
 
-// One photo: who is in it (tap to go to them), and what we know about it.
+// Small copies side by side, and the way to add more. `fields` = what new ones start with
+// (who is in them, the story they illustrate); onAdded = the new ones, to describe.
+export function PhotoGrid({ album, photos, fields, onOpen, onAdded }: { album: Album; photos: TreePhoto[]; fields: Partial<Pick<TreePhoto, "person_ids" | "story_ids">>; onOpen: (id: string) => void; onAdded: (ids: string[]) => void }) {
+  const { t } = useFamily();
+  const [chosen, setChosen] = useState<File[] | null>(null);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
+  async function add(files: File[], asPages: boolean) {
+    setChosen(null);
+    const ids = await album.add(files, fields, asPages);
+    if (here.current && ids.length) onAdded(ids); // gone to another page meanwhile: don't pull them back
+  }
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="grid grid-cols-3 gap-2">
+        <FilePick
+          disabled={!!album.sending}
+          className="grid aspect-square place-items-center rounded-2xl border-2 border-dashed border-border p-2 text-center text-sm text-muted"
+          label={<span className="flex flex-col items-center gap-1.5"><ImagePlus size={24} />{t("Add photos")}</span>}
+          onFiles={(files) => (files.length > 1 ? setChosen(files) : add(files, false))}
+        />
+        {photos.map((p) => <PhotoTile key={p.id} photo={p} album={album} onOpen={() => onOpen(p.id)} />)}
+      </div>
+      {chosen && (
+        <div className="flex flex-col gap-2 rounded-2xl bg-accent-soft p-3">
+          <p className="text-sm font-semibold">{t("These {n} images are…", { n: chosen.length })}</p>
+          <button className="btn" onClick={() => add(chosen, false)}>{t("{n} different photos", { n: chosen.length })}</button>
+          <button className="btn-ghost" onClick={() => add(chosen, true)}>{t("The pages of one document")}</button>
+          <button className="min-h-11 text-sm text-muted" onClick={() => setChosen(null)}>{t("Cancel")}</button>
+        </div>
+      )}
+      <SendStatus album={album} />
+    </div>
+  );
+}
+
+function PhotoTile({ photo: p, album, onOpen }: { photo: TreePhoto; album: Album; onOpen: () => void }) {
+  const { t } = useFamily();
+  const url = p.files[0] && album.thumbs[p.files[0].thumb_path];
+  const badge = "absolute rounded-full bg-foreground px-2 py-1 text-xs font-semibold leading-none text-background";
+  return (
+    <button onClick={onOpen} aria-label={photoName(p, t)} className="relative aspect-square overflow-hidden rounded-2xl bg-accent-soft">
+      {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed link, nothing to optimise */}
+      {url && <img src={url} alt="" loading="lazy" className="h-full w-full object-cover" />}
+      {!p.files.length && <span className="line-clamp-4 px-2 text-xs text-muted">{photoName(p, t)}</span>}
+      {p.files.length > 1 && <span className={`${badge} right-1 top-1 flex items-center gap-1`}><FileText size={12} />{p.files.length}</span>}
+      {!p.files.length ? <span className={`${badge} inset-x-1 bottom-1 truncate`}>{t("No image yet")}</span> : !p.person_ids.length && p.kind === "photo" ? <span className={`${badge} inset-x-1 bottom-1 truncate`}>{t("Who is it?")}</span> : null}
+    </button>
+  );
+}
+
+// Everything in the album, those waiting for their image first.
+export function PhotosTab({ album, onOpen, onAdded }: { album: Album; onOpen: (id: string) => void; onAdded: (ids: string[]) => void }) {
+  const { t } = useFamily();
+  const waiting = album.photos.filter((p) => !p.files.length);
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-sm text-muted">{t("Tag everyone in a photo: it then shows on each of their pages.")}</p>
+      {waiting.length > 0 && (
+        <section className="card flex flex-col gap-1">
+          <h2 className="eyebrow">{t("Waiting for their image")} · {waiting.length}</h2>
+          {waiting.map((p) => (
+            <div key={p.id} className="flex items-center gap-3 border-b border-border py-2 last:border-0">
+              <button className="min-w-0 flex-1 text-left" onClick={() => onOpen(p.id)}>
+                <span className="line-clamp-2 font-medium leading-snug">{photoName(p, t)}</span>
+                {p.taken && <span className="block text-sm text-muted">{treeDateText(p.taken, t)}</span>}
+              </button>
+              <FilePick className="btn shrink-0 text-sm" disabled={!!album.sending} label={t("Add the image")} onFiles={async (files) => { await album.addPages(p, files); }} />
+            </div>
+          ))}
+        </section>
+      )}
+      <PhotoGrid album={album} photos={album.photos.filter((p) => p.files.length)} fields={{}} onOpen={onOpen} onAdded={onAdded} />
+    </div>
+  );
+}
+
+// One photo or document: its pages, who is in it, the stories it illustrates, what we know about it.
 export function PhotoDetail({
   photo,
   album,
   people,
+  stories,
   ix,
   portraits,
   paint,
+  fresh,
+  left,
   onPerson,
+  onNext,
   onClose,
 }: {
   photo: TreePhoto;
   album: Album;
   people: TreePerson[];
+  stories: TreeStory[];
   ix: TreeIndex;
   portraits: Record<string, string>;
   paint: (id: string) => string | undefined;
+  fresh: boolean; // just added: its details are open, to fill in
+  left: number; // others just added, still to describe
   onPerson: (id: string) => void;
+  onNext: () => void;
   onClose: () => void;
 }) {
   const { t } = useFamily();
-  const [url, setUrl] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<number | null>(null);
   const [q, setQ] = useState("");
-  const [d, setD] = useState({ caption: photo.caption ?? "", taken: dateInput(photo.taken), place: photo.place ?? "" });
+  const [d, setD] = useState({ title: photo.title ?? "", caption: photo.caption ?? "", taken: dateInput(photo.taken), place: photo.place ?? "", source: photo.source ?? "" });
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { open } = album;
-  useEffect(() => {
-    let here = true;
-    open(photo.id).then((x) => here && setUrl(x));
-    return () => void (here = false);
-  }, [open, photo.id]);
 
   const tagged = photo.person_ids.map((id) => ix.byId.get(id)).filter((p): p is TreePerson => !!p);
   // Before typing: the close family of those already there, most likely in the photo too.
@@ -188,21 +179,56 @@ export function PhotoDetail({
     const near = photo.person_ids.flatMap((id) => [...ix.partners(id), ...ix.children(id), ...ix.siblings(id), ...ix.parents(id)]);
     return [...new Set(near.length ? near : people)].filter(free).slice(0, 8);
   }, [q, people, ix, photo.person_ids]);
+  const linked = stories.filter((s) => photo.story_ids.includes(s.id));
+  const about = (s: TreeStory) => s.person_ids.some((id) => photo.person_ids.includes(id));
+  const others = stories.filter((s) => !photo.story_ids.includes(s.id)).sort((a, b) => Number(about(b)) - Number(about(a)));
 
-  const tag = async (person_ids: string[]) => {
+  const doing = async (work: Promise<string | null>) => {
     setBusy(true);
-    setMessage(await album.update(photo.id, { person_ids }));
+    const problem = await work;
+    setMessage(problem);
     setBusy(false);
-    setQ("");
+    return problem;
   };
-  const shown = [photo.taken && treeDateText(photo.taken, t), photo.place].filter(Boolean).join(", ");
-  const src = url ?? album.thumbs[photo.id];
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const taken = d.taken.trim() ? parseTreeDate(d.taken) : null;
+    if (d.taken.trim() && !taken) return setMessage(t("Write the date as 1932, 05/1932, 14/05/1932 or ~1932."));
+    const own = (x: string) => x.trim() || null;
+    const problem = await doing(album.update(photo.id, { title: own(d.title), caption: own(d.caption), taken, place: own(d.place), source: own(d.source) }));
+    if (problem) return;
+    if (left > 0) onNext();
+    else setMessage(t("Saved"));
+  }
+  const field = (k: keyof typeof d, label: string, max: number) => (
+    <label className="block">
+      <span className="label">{label}</span>
+      <input className="input" maxLength={max} value={d[k]} onChange={(e) => setD({ ...d, [k]: e.target.value })} />
+    </label>
+  );
+  const shown = [photo.taken && treeDateText(photo.taken, t), photo.place, photo.source].filter(Boolean).join(" · ");
 
   return (
     <div className="flex flex-col gap-5">
       <figure className="flex flex-col gap-2">
-        {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed link, nothing to optimise */}
-        {src ? <img src={src} alt={photo.caption ?? ""} className="max-h-[60dvh] w-full rounded-2xl bg-accent-soft object-contain" /> : <div className="aspect-[4/3] rounded-2xl bg-accent-soft" />}
+        {photo.files.length > 0 ? (
+          <div className="-mx-5 flex snap-x snap-mandatory gap-2 overflow-x-auto px-5">
+            {photo.files.map((f, i) => (
+              <button key={f.id} onClick={() => setViewing(i)} aria-label={t("Full screen")} className={`shrink-0 snap-center overflow-hidden rounded-2xl bg-accent-soft ${photo.files.length > 1 ? "w-[82%]" : "w-full"}`}>
+                {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed link, nothing to optimise */}
+                {album.thumbs[f.thumb_path] && <img src={album.thumbs[f.thumb_path]} alt="" className="h-72 w-full object-contain" />}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <FilePick
+            disabled={!!album.sending}
+            className="grid h-44 place-items-center rounded-2xl border-2 border-dashed border-border text-center"
+            label={<span className="flex flex-col items-center gap-2 font-semibold"><ImagePlus size={28} />{t("Add the image")}</span>}
+            onFiles={(files) => album.addPages(photo, files)}
+          />
+        )}
+        <SendStatus album={album} />
         {(photo.caption || shown) && (
           <figcaption>
             {photo.caption && <span className="block whitespace-pre-wrap">{photo.caption}</span>}
@@ -210,9 +236,10 @@ export function PhotoDetail({
           </figcaption>
         )}
       </figure>
+      {viewing !== null && <PhotoViewer files={photo.files} start={viewing} title={photoName(photo, t)} thumbs={album.thumbs} onClose={() => setViewing(null)} />}
 
       <section className="flex flex-col gap-2.5">
-        <h3 className="eyebrow">{t("In this photo")}</h3>
+        <h3 className="eyebrow">{photo.kind === "document" ? t("Who it is about") : t("In this photo")}</h3>
         {tagged.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {tagged.map((p) => (
@@ -221,7 +248,7 @@ export function PhotoDetail({
                   <TreeFace person={p} url={p.photo_path ? portraits[p.photo_path] : undefined} color={paint(p.id)} size={36} />
                   <span className="truncate text-sm font-medium">{treeName(p)}</span>
                 </button>
-                <button className="grid h-11 w-10 shrink-0 place-items-center text-muted" disabled={busy} aria-label={t("Remove {name} from this photo", { name: treeName(p) })} onClick={() => tag(photo.person_ids.filter((x) => x !== p.id))}>✕</button>
+                <button className="grid h-11 w-10 shrink-0 place-items-center text-muted" disabled={busy} aria-label={t("Remove {name} from this photo", { name: treeName(p) })} onClick={() => doing(album.update(photo.id, { person_ids: photo.person_ids.filter((x) => x !== p.id) }))}>✕</button>
               </span>
             ))}
           </div>
@@ -229,7 +256,7 @@ export function PhotoDetail({
         <input className="input" placeholder={tagged.length ? t("Who else? Search a name…") : t("Who is it? Search a name…")} value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="flex flex-wrap gap-2">
           {offered.map((p) => (
-            <button key={p.id} className="chip-toggle" disabled={busy} onClick={() => tag([...photo.person_ids, p.id])}>
+            <button key={p.id} className="chip-toggle" disabled={busy} onClick={() => { setQ(""); doing(album.update(photo.id, { person_ids: [...photo.person_ids, p.id] })); }}>
               + {treeName(p)}
               {lifespan(p) && <span className="text-muted">{lifespan(p)}</span>}
             </button>
@@ -238,39 +265,73 @@ export function PhotoDetail({
         </div>
       </section>
 
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const taken = d.taken.trim() ? parseTreeDate(d.taken) : null;
-          if (d.taken.trim() && !taken) return setMessage(t("Write the date as 1932, 05/1932, 14/05/1932 or ~1932."));
-          setBusy(true);
-          setMessage((await album.update(photo.id, { caption: d.caption.trim() || null, taken, place: d.place.trim() || null })) ?? t("Saved"));
-          setBusy(false);
-        }}
-      >
-        <label className="block">
-          <span className="label">{t("What is happening, who is where")}</span>
-          <textarea className="input" rows={2} maxLength={1000} value={d.caption} onChange={(e) => setD({ ...d, caption: e.target.value })} />
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block"><span className="label">{t("When (1932, ~1932…)")}</span><input className="input" maxLength={40} value={d.taken} onChange={(e) => setD({ ...d, taken: e.target.value })} /></label>
-          <label className="block"><span className="label">{t("Place")}</span><input className="input" maxLength={200} value={d.place} onChange={(e) => setD({ ...d, place: e.target.value })} /></label>
-        </div>
-        {message && <p role="status" className="text-sm">{message}</p>}
-        <button className="btn" disabled={busy}>{t("Save")}</button>
-      </form>
+      <section className="flex flex-col gap-2.5">
+        <h3 className="eyebrow">{t("Stories it illustrates")}</h3>
+        {linked.map((s) => (
+          <div key={s.id} className="flex min-h-11 items-center justify-between gap-2 rounded-2xl bg-accent-soft pl-4">
+            <span className="min-w-0 truncate text-sm font-medium">{storyPreview(s).title}</span>
+            <button className="grid h-11 w-10 shrink-0 place-items-center text-muted" disabled={busy} aria-label={t("Unlink")} onClick={() => doing(album.update(photo.id, { story_ids: photo.story_ids.filter((x) => x !== s.id) }))}>✕</button>
+          </div>
+        ))}
+        {others.length > 0 && (
+          <select className="input" value="" disabled={busy} aria-label={t("Link a story…")} onChange={(e) => doing(album.update(photo.id, { story_ids: [...photo.story_ids, e.target.value] }))}>
+            <option value="">{t("Link a story…")}</option>
+            {others.map((s) => <option key={s.id} value={s.id}>{storyPreview(s).title}</option>)}
+          </select>
+        )}
+      </section>
+
+      <details open={fresh || undefined}>
+        <summary className="cursor-pointer text-sm font-semibold">{t("Title, date and details")}</summary>
+        <form className="mt-3 flex flex-col gap-3" onSubmit={save}>
+          <div className="flex gap-2">
+            {(["photo", "document"] as const).map((k) => (
+              <button type="button" key={k} aria-pressed={photo.kind === k} disabled={busy} onClick={() => doing(album.update(photo.id, { kind: k }))} className={`chip-toggle ${photo.kind === k ? "chip-on" : ""}`}>
+                {k === "photo" ? t("Photo") : t("Document")}
+              </button>
+            ))}
+          </div>
+          {field("title", t("Title"), 200)}
+          <div className="grid grid-cols-2 gap-3">
+            {field("taken", t("When (1932, ~1932…)"), 40)}
+            {field("place", t("Place"), 200)}
+          </div>
+          <label className="block">
+            <span className="label">{t("What is happening, who is where")}</span>
+            <textarea className="input" rows={2} maxLength={1000} value={d.caption} onChange={(e) => setD({ ...d, caption: e.target.value })} />
+          </label>
+          {field("source", t("Where it comes from (an album, archives…)"), 300)}
+          <button className="btn" disabled={busy}>{left > 0 ? t("Save, then the next one ({n} left)", { n: left }) : t("Save")}</button>
+        </form>
+      </details>
+      {message && <p role="status" className="text-sm">{message}</p>}
+
+      {photo.files.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-sm font-semibold">{t("Pages")}</summary>
+          <ol className="mt-3 flex flex-col gap-2">
+            {photo.files.map((f, i) => (
+              <li key={f.id} className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed link, nothing to optimise */}
+                <img src={album.thumbs[f.thumb_path]} alt="" className="h-14 w-14 rounded-xl bg-accent-soft object-cover" />
+                <span className="flex-1 text-sm">{t("Page {n} of {total}", { n: i + 1, total: photo.files.length })}</span>
+                <button className="grid h-11 w-11 place-items-center text-muted disabled:opacity-30" disabled={busy || i === 0} aria-label={t("Move page {n} earlier", { n: i + 1 })} onClick={() => doing(album.pageEarlier(photo, i))}><ArrowLeft size={18} className="rotate-90" /></button>
+                <ConfirmButton className="min-h-11 text-sm" armed={t("Tap again to delete")} onConfirm={() => void doing(album.removePage(f))}>{t("Remove")}</ConfirmButton>
+              </li>
+            ))}
+          </ol>
+          <FilePick className="btn-ghost mt-3 inline-flex text-sm" disabled={!!album.sending} label={t("Add pages")} onFiles={(files) => album.addPages(photo, files)} />
+        </details>
+      )}
 
       <ConfirmButton
         className="btn-ghost self-start"
         armed={t("Tap again to delete")}
         onConfirm={async () => {
-          const problem = await album.remove(photo.id);
-          if (problem) setMessage(problem);
-          else onClose();
+          if (!(await doing(album.remove(photo)))) onClose();
         }}
       >
-        {t("Delete this photo")}
+        {photo.kind === "document" ? t("Delete this document") : t("Delete this photo")}
       </ConfirmButton>
     </div>
   );
