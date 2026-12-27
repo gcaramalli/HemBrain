@@ -30,10 +30,12 @@ export async function proxy(request: NextRequest) {
   const user = data?.claims;
 
   const path = request.nextUrl.pathname;
-  const isPublic = path.startsWith("/login") || path.startsWith("/signup") || path.startsWith("/auth") || path.startsWith("/welcome") || path.startsWith("/unsubscribe") || path.startsWith("/photo/");
+  const isPublic = path.startsWith("/login") || path.startsWith("/signup") || path.startsWith("/auth") || path.startsWith("/welcome") || path.startsWith("/unsubscribe");
 
   if (!user && !isPublic) {
     const url = request.nextUrl.clone();
+    // A link into the app opens where it leads once signed in.
+    url.search = path === "/" ? url.search : `?next=${encodeURIComponent(path + url.search)}`;
     url.pathname = path === "/" ? "/welcome" : "/login";
     return NextResponse.redirect(url);
   }

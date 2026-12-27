@@ -65,6 +65,13 @@ export function FamilyTree() {
     try {
       setPicked(localStorage.getItem(focusKey));
     } catch {}
+    // The link Hem gives for a photo still waiting for its image.
+    const photo = new URLSearchParams(window.location.search).get("photo");
+    if (photo) {
+      setTab("photos");
+      setOpen({ photo });
+      window.history.replaceState(null, "", window.location.pathname);
+    }
     load();
     // An answer told to Hem writes several rows: reload once they have all landed.
     let timer: ReturnType<typeof setTimeout>;
