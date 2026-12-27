@@ -24,7 +24,9 @@ export default function LoginPage() {
   }, []);
 
   function done() {
-    router.replace("/");
+    // Where the link they followed leads, inside the app only.
+    const next = new URL(new URLSearchParams(window.location.search).get("next") ?? "/", window.location.origin);
+    router.replace(next.origin === window.location.origin ? next.pathname + next.search : "/");
     router.refresh();
   }
 

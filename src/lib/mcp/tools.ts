@@ -1,5 +1,4 @@
 import "server-only";
-import { randomBytes } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -21,7 +20,7 @@ import { findByName, HISTORY_DAYS, meetingAgenda, nextMeetingDate, peopleSummary
 import { isEqual, settleUp } from "@/lib/expenses";
 import { BASE_CURRENCY, normSymbol, sortTx, summarize, TX_KIND_IDS, txKey, type Holding, type PortfolioPrice, type PortfolioTx } from "@/lib/portfolio";
 import { appUrl } from "@/lib/digest";
-import { PHOTO_LINK_HOURS } from "@/lib/tree-photos";
+import { newPhotoKey, PHOTO_LINK_HOURS, setPortrait } from "@/lib/tree-photos";
 import { deadlines, nextRenewal, PAPER_CATEGORIES, PAPER_CATEGORY_IDS, PERIOD_IDS, upcomingDeadlines, yearlyCost } from "@/lib/papers";
 import { byGeneration, directLine, interviewQuestions, interviewStarts, type LineQuestion, type Place } from "@/lib/family-line";
 import type { KidClothes, KidSleep, Paper, Person, TreeData, TreePerson, WorkItem, WorkMeeting, WorkPerson, WorkProject } from "@/lib/types";
@@ -93,9 +92,12 @@ Routing:
   short open question at a time, let the person talk; don't press on a painful subject.
   "Our direct line", "how far back do we go on my mother's side", "what's missing above Odette": get_family_tree with
   line: true (root = the user by default, or a kid; side, or through = an ancestor). Say how many are known per generation.
-  A photo of relatives or ancestors ("add this photo of my grandparents' wedding"): add_tree_photo with everyone the user
-  named, then get the file to its link (yourself if you can run commands, else the user taps it). "Who is in the photos
-  we haven't tagged?", "Odette is in it too": get_tree_photos / update_tree_photo.
+  A photo or old document ("add this photo of my grandparents' wedding", several pictures in the chat): add_tree_photo, one
+  call per photo, one call with pages for a whole document, with everyone the user named; then send each image yourself
+  right away as the answer says, all of them, before replying. Only if you can't, give the app link. A description kept as a
+  story isn't the photo: link both (stories). "Which photos are missing?" → get_tree_photos with waiting, then
+  update_tree_photo with new_link to send them. "Who is in the photos we haven't tagged?", "Odette is in it too", "it was
+  1931": get_tree_photos / update_tree_photo. Removing one: delete_tree_photo (preview, then confirm).
   Relatives we see and buy gifts for also belong in remember / set_person; the tree is for who is whose and the past.
 - Travels ("we went to Lisbon in July with Jennie", "Jenny has been to Japan", "where haven't we been?", "when did I
   last go to London?", trip ideas): get_travels (countries per person + the trips timeline). A dated trip → add_trips
@@ -559,6 +561,26 @@ function photoDate(given: string | undefined) {
   if (!date) throw new Error(`Can't read the date "${given}": write 1932, 1932-05-14 or ~1932.`);
   return date;
 }
+function findStory(tree: TreeData, given: string) {
+  const hits = tree.stories.filter((s) => s.id === given || s.title?.toLowerCase() === given.trim().toLowerCase());
+  if (hits.length === 1) return hits[0].id;
+  if (hits.length) throw new Error(`Several stories are called "${given}": ${hits.map((s) => `${s.id} (${s.body.slice(0, 60)})`).join("; ")}. Pass the id.`);
+  throw new Error(`No story "${given}" in the tree: pass its id or exact title, from get_family_tree with the person's name.`);
+}
+
+// How the picture itself gets in: Claude can't put a chat attachment in a tool call.
+function sendPhoto(id: string, key: string, pages: number) {
+  const to = `${appUrl()}/api/tree-photo/${key}`;
+  return {
+    send_the_image: `Do this now, without asking, if you can run commands and the attachment is a file you can reach (look in your uploads folder). Send it as it is when it is a JPEG, PNG or WebP under 4 MB; otherwise convert it to a JPEG under 4 MB (keep it as large as fits, right way up). ${
+      pages > 1
+        ? `${pages} pages, one request each, in order, N = 1 to ${pages}: curl -sS --fail-with-body -X PUT --data-binary @pageN.jpg "${to}?page=N&of=${pages}"`
+        : `curl -sS --fail-with-body -X PUT --data-binary @photo.jpg "${to}"`
+    } . It answers "added". A failed request can be sent again. This address is a secret for you, valid ${PHOTO_LINK_HOURS} hours: don't show it.`,
+    if_you_cannot: `Give the user this link instead, to add the image in the app, signed in: ${appUrl()}/tree?photo=${id} . If the network refused ${new URL(appUrl()).host}, tell them once: allowing this domain in Claude's settings (Capabilities, code execution, network access), if their plan offers it, lets you do it yourself next time. Never say the image is in before the request was accepted.`,
+  };
+}
+
 const taggedNames = (tree: TreeData, ids: string[]) => tree.people.filter((p) => ids.includes(p.id)).map(treeName);
 
 const lineAsk = (list: LineQuestion[]) =>
@@ -1427,7 +1449,8 @@ export function registerTools(server: McpServer) {
       if (name?.trim()) {
         const p = findOne(tree, name);
         const { id, photo_path, member_id, ...facts } = p;
-        const album = await createAdminClient().from("tree_photos").select("person_ids, caption, taken, place").eq("family_id", familyId()).contains("person_ids", [id]).is("upload_key", null);
+        const album = await createAdminClient().from("tree_photos").select("id, kind, title, person_ids, caption, taken, place").eq("family_id", familyId()).contains("person_ids", [id]);
+        const withImage = new Set((await createAdminClient().from("tree_photo_files").select("photo_id").eq("family_id", familyId())).data?.map((f) => f.photo_id));
         return text({
           id,
           ...Object.fromEntries(Object.entries(facts).filter(([k, v]) => k !== "created_at" && v !== null && v !== false)),
@@ -1446,7 +1469,7 @@ export function registerTools(server: McpServer) {
             .filter((s) => s.person_ids.includes(id))
             .map((s) => ({ id: s.id, title: s.title ?? undefined, text: s.body, period: s.period ?? undefined, told_by: s.told_by ?? undefined, told_on: s.told_on ?? undefined })),
           photos: album.data?.length
-            ? album.data.map((x) => ({ caption: x.caption ?? undefined, taken: x.taken ?? undefined, place: x.place ?? undefined, with: x.person_ids.filter((y: string) => y !== id && ix.byId.has(y)).map((y: string) => treeName(ix.byId.get(y)!)) }))
+            ? album.data.map((x) => ({ id: x.id, title: x.title ?? undefined, kind: x.kind === "document" ? "document" : undefined, has_image: withImage.has(x.id), caption: x.caption ?? undefined, taken: x.taken ?? undefined, place: x.place ?? undefined, with: x.person_ids.filter((y: string) => y !== id && ix.byId.has(y)).map((y: string) => treeName(ix.byId.get(y)!)) }))
             : undefined,
           still_to_ask: questions(tree).find((q) => q.person.id === id)?.gaps,
         });
@@ -1638,37 +1661,36 @@ export function registerTools(server: McpServer) {
   server.registerTool(
     "add_tree_photo",
     {
-      title: "Add a photo to the family tree",
+      title: "Add a photo or document to the family tree",
       description:
-        "Add a photo the user shows or mentions to the family tree's album, tagged with everyone in it: it then shows on each of their pages. A picture can't travel inside this call: it saves what is known about the photo and returns a one-time link for the file. If you have the file and a shell, send it there yourself; otherwise give the user the link to choose the photo. One call per photo. Only tag who the user named: never recognise a face yourself; not sure who is who → ask first.",
+        "Add a photo or a scanned document (letter, family booklet, certificate) the user shows or mentions to the family tree's album, tagged with everyone in it: it shows on each of their pages and under the stories it illustrates. A picture can't travel inside this call: it saves what is known and answers with how to send the file, which you then do yourself at once if you have the file and a shell; otherwise the entry waits for its image in the app. One call per photo; the pages of one document = one call with kind document and pages, never one entry per page. Only tag who the user named: never recognise a face yourself; not sure who is who → ask first. The date is the scene's, never the file's: these are photos of old prints.",
       inputSchema: z.object({
-        people: z.array(z.string().min(1)).max(60).default([]).describe("Names or ids of the people in the photo; empty = not known yet"),
+        people: z.array(z.string().min(1)).max(60).default([]).describe("Names or ids of the people in the photo, or whom the document is about; empty = not known yet"),
+        title: z.string().max(200).optional().describe("A few words: Wedding of Odette and Henri"),
+        kind: z.enum(["photo", "document"]).default("photo"),
+        pages: z.number().int().min(1).max(100).default(1).describe("How many images: the pages of one document"),
         caption: z.string().max(1000).optional().describe("What is happening and who is where, in the user's words"),
         taken: z.string().max(40).optional().describe("When: 1932, 1932-05-14, ~1932 (about), <1932, >1932"),
         place: z.string().max(200).optional(),
+        source: z.string().max(300).optional().describe("Where it comes from: Odette's album, departmental archives"),
+        stories: z.array(z.string().min(1)).max(20).default([]).describe("Stories it illustrates: ids or exact titles"),
         portrait: z.boolean().default(false).describe("Also use it as the portrait of the one person in it"),
       }),
     },
-    async ({ people = [], caption, taken, place, portrait = false }) => {
+    async ({ people = [], title, kind = "photo", pages = 1, caption, taken, place, source, stories = [], portrait = false }) => {
       const db = createAdminClient();
       const tree = await loadTree(db, familyId());
       const who = [...new Set(people.map((n) => findOne(tree, n).id))];
       if (portrait && who.length !== 1) throw new Error("portrait needs exactly one person in people.");
-      const upload_key = randomBytes(24).toString("base64url");
+      const own = (x?: string) => x?.trim() || null;
+      const upload_key = newPhotoKey();
       const { data, error } = await db
         .from("tree_photos")
-        .insert({ family_id: familyId(), person_ids: who, caption: caption?.trim() || null, taken: photoDate(taken), place: place?.trim() || null, as_portrait: portrait, upload_key, created_by: createdBy() })
+        .insert({ family_id: familyId(), person_ids: who, story_ids: [...new Set(stories.map((x) => findStory(tree, x)))], title: own(title), kind, caption: own(caption), taken: photoDate(taken), place: own(place), source: own(source), as_portrait: portrait, upload_key, created_by: createdBy() })
         .select("id")
         .single();
       if (error) throw new Error(error.message);
-      return text({
-        photo_id: data.id,
-        status: "waiting for its image, in the app under Family tree → Photos",
-        in_it: who.map((id) => treeName(tree.people.find((p) => p.id === id)!)),
-        link: `${appUrl()}/photo/${upload_key}`,
-        send_it_yourself: `If the photo is a file you can reach (an attachment in your sandbox) and you can run commands: shrink it to a JPEG under 4 MB, then: curl -sS --fail-with-body -X PUT -H "Content-Type: image/jpeg" --data-binary @photo.jpg ${appUrl()}/api/tree-photo/${upload_key}`,
-        otherwise: `If you can't, or the network refuses, give the user the link: they choose the photo there, everything else is filled in. It works once, for ${PHOTO_LINK_HOURS} hours; after that, they add the image in the app, Family tree → Photos → Waiting for their image. Never say the photo is added before the file was accepted.`,
-      });
+      return text({ photo_id: data.id, status: "saved, waiting for its image", in_it: taggedNames(tree, who), ...sendPhoto(data.id, upload_key, pages) });
     },
   );
 
@@ -1676,54 +1698,117 @@ export function registerTools(server: McpServer) {
     "get_tree_photos",
     {
       title: "Photos of the family tree",
-      description: "The photos in the family tree's album: who is in them, caption, date, place, and links to see each of its pages (valid 10 minutes; none = the image is still to come). Filter on a person, or on photos with nobody tagged yet (untagged). Newest first.",
-      inputSchema: z.object({ person: z.string().optional().describe("Name or id"), untagged: z.boolean().default(false), limit: z.number().int().min(1).max(50).default(20) }),
+      description: "The photos and documents in the family tree's album: who is in them, title, caption, date, place, source, stories, whether the image is there (has_image), and links to see each page (valid 10 minutes). Filter on a person, on those with nobody tagged yet (untagged), or on those still waiting for their image (waiting). Newest first.",
+      inputSchema: z.object({ person: z.string().optional().describe("Name or id"), untagged: z.boolean().default(false), waiting: z.boolean().default(false), limit: z.number().int().min(1).max(50).default(20) }),
     },
-    async ({ person, untagged = false, limit = 20 }) => {
+    async ({ person, untagged = false, waiting = false, limit = 20 }) => {
       const db = createAdminClient();
       const tree = await loadTree(db, familyId());
-      let q = db.from("tree_photos").select("id, person_ids, caption, taken, place, created_at").eq("family_id", familyId()).is("upload_key", null).order("created_at", { ascending: false });
+      let q = db.from("tree_photos").select("id, person_ids, story_ids, kind, title, caption, taken, place, source, created_at").eq("family_id", familyId()).order("created_at", { ascending: false });
       if (person) q = q.contains("person_ids", [findOne(tree, person).id]);
-      const { data, error } = await q;
-      if (error) throw new Error(error.message);
-      const all = (data ?? []).filter((x) => !untagged || x.person_ids.length === 0);
+      const [{ data, error }, files] = await Promise.all([q, db.from("tree_photo_files").select("photo_id, screen_path").eq("family_id", familyId()).order("position")]);
+      if (error ?? files.error) throw new Error((error ?? files.error)!.message);
+      const pagesOf = (id: string) => files.data!.filter((f) => f.photo_id === id);
+      const all = (data ?? []).filter((x) => (!untagged || !x.person_ids.length) && (!waiting || !pagesOf(x.id).length));
       const shown = all.slice(0, limit);
-      const { data: files } = shown.length ? await db.from("tree_photo_files").select("photo_id, screen_path").eq("family_id", familyId()).in("photo_id", shown.map((x) => x.id)).order("position") : { data: [] };
-      const pages = files ?? [];
-      const links = pages.length ? ((await db.storage.from("tree").createSignedUrls(pages.map((f) => f.screen_path), 600)).data ?? []) : [];
-      const see = (id: string) => pages.flatMap((f, i) => (f.photo_id === id && links[i]?.signedUrl ? [links[i].signedUrl] : []));
-      return text({ total: all.length, photos: shown.map((x) => ({ id: x.id, in_it: taggedNames(tree, x.person_ids), caption: x.caption ?? undefined, taken: x.taken ?? undefined, place: x.place ?? undefined, added: x.created_at.slice(0, 10), see: see(x.id) })) });
+      const paths = shown.flatMap((x) => pagesOf(x.id).map((f) => f.screen_path));
+      const links = new Map(paths.length ? (await db.storage.from("tree").createSignedUrls(paths, 600)).data?.map((l) => [l.path, l.signedUrl]) : []);
+      return text({
+        total: all.length,
+        photos: shown.map((x) => {
+          const pages = pagesOf(x.id);
+          return {
+            id: x.id,
+            kind: x.kind,
+            title: x.title ?? undefined,
+            in_it: taggedNames(tree, x.person_ids),
+            caption: x.caption ?? undefined,
+            taken: x.taken ?? undefined,
+            place: x.place ?? undefined,
+            source: x.source ?? undefined,
+            stories: x.story_ids?.length ? tree.stories.filter((s) => x.story_ids.includes(s.id)).map((s) => ({ id: s.id, title: s.title ?? s.body.slice(0, 60) })) : undefined,
+            added: x.created_at.slice(0, 10),
+            has_image: pages.length > 0,
+            pages: pages.length > 1 ? pages.length : undefined,
+            see: pages.flatMap((f) => links.get(f.screen_path) ?? []),
+          };
+        }),
+      });
     },
   );
 
   server.registerTool(
     "update_tree_photo",
     {
-      title: "Tag or describe a photo",
-      description: "Change who is in a photo of the family tree, or its caption, date or place (id from get_tree_photos or add_tree_photo). Only what you pass changes; an empty text empties that field. Only tag who the user named. Photos are deleted in the app.",
+      title: "Correct a photo of the family tree",
+      description: "Correct a photo or document of the family tree (id from get_tree_photos or add_tree_photo): who is in it, the stories it illustrates, title, caption, date, place, source, kind. Only what you pass changes; an empty text empties that field. Only tag who the user named. new_link = how to send the image of one still waiting for it. portrait = make it the portrait of the one person in it. To remove a photo: delete_tree_photo.",
       inputSchema: z.object({
         id: z.string().uuid(),
         add_people: z.array(z.string().min(1)).max(60).default([]).describe("Names or ids"),
         remove_people: z.array(z.string().min(1)).max(60).default([]).describe("Names or ids"),
+        add_stories: z.array(z.string().min(1)).max(20).default([]).describe("Ids or exact titles"),
+        remove_stories: z.array(z.string().min(1)).max(20).default([]).describe("Ids or exact titles"),
+        title: z.string().max(200).optional(),
+        kind: z.enum(["photo", "document"]).optional(),
         caption: z.string().max(1000).optional(),
         taken: z.string().max(40).optional(),
         place: z.string().max(200).optional(),
+        source: z.string().max(300).optional(),
+        portrait: z.boolean().default(false),
+        new_link: z.boolean().default(false),
+        pages: z.number().int().min(1).max(100).default(1).describe("With new_link: how many images the document has in all"),
       }),
     },
-    async ({ id, add_people = [], remove_people = [], caption, taken, place }) => {
+    async ({ id, add_people = [], remove_people = [], add_stories = [], remove_stories = [], title, kind, caption, taken, place, source, portrait = false, new_link = false, pages = 1 }) => {
       const db = createAdminClient();
       const tree = await loadTree(db, familyId());
-      const { data: photo } = await db.from("tree_photos").select("person_ids").eq("family_id", familyId()).eq("id", id).maybeSingle();
+      const { data: photo } = await db.from("tree_photos").select("person_ids, story_ids, upload_key").eq("family_id", familyId()).eq("id", id).maybeSingle();
       if (!photo) throw new Error("No photo with this id in the family tree.");
-      const out = new Set(remove_people.map((n) => findOne(tree, n).id));
-      const person_ids = [...new Set([...photo.person_ids, ...add_people.map((n) => findOne(tree, n).id)])].filter((x) => !out.has(x));
+      const mix = (now: string[], add: string[], out: string[]) => [...new Set([...now, ...add])].filter((x) => !out.includes(x));
+      const person_ids = mix(photo.person_ids, add_people.map((n) => findOne(tree, n).id), remove_people.map((n) => findOne(tree, n).id));
+      const story_ids = mix(photo.story_ids ?? [], add_stories.map((x) => findStory(tree, x)), remove_stories.map((x) => findStory(tree, x)));
+      const { data: files, error: unread } = await db.from("tree_photo_files").select("screen_path").eq("family_id", familyId()).eq("photo_id", id).order("position");
+      if (unread) throw new Error(unread.message);
+      // Checked before anything is written.
+      if (new_link && files.length && !photo.upload_key) throw new Error("This photo already has its image. More pages are added in the app: the photo → Pages.");
+      if (portrait && !files.length) throw new Error("This photo has no image yet.");
+      if (portrait && person_ids.length !== 1) throw new Error("portrait needs exactly one person in the photo. For a face in a group, the user frames it in the app: the person's page → their portrait.");
+      const upload_key = new_link ? newPhotoKey() : undefined;
+      const texts = Object.fromEntries(Object.entries({ title, caption, place, source }).flatMap(([k, v]) => (v === undefined ? [] : [[k, v.trim() || null]])));
       const { error } = await db
         .from("tree_photos")
-        .update({ person_ids, ...(caption !== undefined && { caption: caption.trim() || null }), ...(taken !== undefined && { taken: photoDate(taken) }), ...(place !== undefined && { place: place.trim() || null }) })
+        .update({ person_ids, story_ids, ...texts, ...(kind && { kind }), ...(taken !== undefined && { taken: photoDate(taken) }), ...(upload_key && { upload_key }) })
         .eq("family_id", familyId())
         .eq("id", id);
       if (error) throw new Error(error.message);
-      return text({ saved: true, in_it: taggedNames(tree, person_ids) });
+      if (portrait) {
+        const { data, error } = await db.storage.from("tree").download(files[0].screen_path);
+        if (error) throw new Error(`The rest is saved, but not the portrait: ${error.message}`);
+        await setPortrait(db, familyId(), person_ids[0], Buffer.from(await data.arrayBuffer()));
+      }
+      return text({ saved: true, in_it: taggedNames(tree, person_ids), ...(upload_key && sendPhoto(id, upload_key, pages)) });
+    },
+  );
+
+  server.registerTool(
+    "delete_tree_photo",
+    {
+      title: "Delete a photo of the family tree",
+      description: "Delete a photo or document of the family tree with all its images, for good. Only when asked. Two steps: a first call without confirm deletes nothing and says what would go; show that to the user, and call again with confirm: true only after they said yes. The people, their portraits and the stories stay. To only take someone out of a photo: update_tree_photo.",
+      inputSchema: z.object({ id: z.string().uuid(), confirm: z.boolean().optional().describe("true only once the user has seen the preview and agreed") }),
+    },
+    async ({ id, confirm }) => {
+      const db = createAdminClient();
+      const { data: photo } = await db.from("tree_photos").select("title, caption, taken, person_ids").eq("family_id", familyId()).eq("id", id).maybeSingle();
+      if (!photo) throw new Error("No photo with this id in the family tree.");
+      const { data: files, error: unread } = await db.from("tree_photo_files").select("original_path, screen_path, thumb_path").eq("family_id", familyId()).eq("photo_id", id);
+      if (unread) throw new Error(unread.message);
+      const what = { title: photo.title ?? undefined, caption: photo.caption ?? undefined, taken: photo.taken ?? undefined, in_it: taggedNames(await loadTree(db, familyId()), photo.person_ids), images: files.length };
+      if (!confirm) return text({ deleted: false, would_delete: what, next: "Show this to the user. Only if they agree, call again with confirm: true." });
+      const { error } = await db.from("tree_photos").delete().eq("family_id", familyId()).eq("id", id);
+      if (error) throw new Error(error.message);
+      if (files.length) await db.storage.from("tree").remove(files.flatMap((f) => [f.original_path, f.screen_path, f.thumb_path].filter((x) => x !== null)));
+      return text({ deleted: true, was: what });
     },
   );
 

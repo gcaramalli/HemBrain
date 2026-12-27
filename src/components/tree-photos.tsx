@@ -7,6 +7,7 @@ import { useFamily } from "./family-context";
 import { PhotoViewer } from "./photo-viewer";
 import { TreeFace } from "./tree-person";
 import type { Album } from "./use-album";
+import { SeeOriginal, TranslatingNote, type Translations } from "./use-translations";
 import { dateInput, lifespan, parseTreeDate, treeDateText, treeName, type TreeIndex } from "@/lib/family-tree";
 import { matches } from "@/lib/people";
 import { storyPreview } from "@/lib/tree-stories";
@@ -58,7 +59,7 @@ export function SendStatus({ album }: { album: Album }) {
 
 // Small copies side by side, and the way to add more. `fields` = what new ones start with
 // (who is in them, the story they illustrate); onAdded = the new ones, to describe.
-export function PhotoGrid({ album, photos, fields, onOpen, onAdded }: { album: Album; photos: TreePhoto[]; fields: Partial<Pick<TreePhoto, "person_ids" | "story_ids">>; onOpen: (id: string) => void; onAdded: (ids: string[]) => void }) {
+export function PhotoGrid({ album, tr, photos, fields, onOpen, onAdded }: { album: Album; tr: Translations; photos: TreePhoto[]; fields: Partial<Pick<TreePhoto, "person_ids" | "story_ids">>; onOpen: (id: string) => void; onAdded: (ids: string[]) => void }) {
   const { t } = useFamily();
   const [chosen, setChosen] = useState<File[] | null>(null);
   const here = useRef(true);
@@ -80,7 +81,7 @@ export function PhotoGrid({ album, photos, fields, onOpen, onAdded }: { album: A
           label={<span className="flex flex-col items-center gap-1.5"><ImagePlus size={24} />{t("Add photos")}</span>}
           onFiles={(files) => (files.length > 1 ? setChosen(files) : add(files, false))}
         />
-        {photos.map((p) => <PhotoTile key={p.id} photo={p} album={album} onOpen={() => onOpen(p.id)} />)}
+        {photos.map((p) => <PhotoTile key={p.id} photo={tr.photo(p)} album={album} onOpen={() => onOpen(p.id)} />)}
       </div>
       {chosen && (
         <div className="flex flex-col gap-2 rounded-2xl bg-accent-soft p-3">
@@ -111,7 +112,7 @@ function PhotoTile({ photo: p, album, onOpen }: { photo: TreePhoto; album: Album
 }
 
 // Everything in the album, those waiting for their image first.
-export function PhotosTab({ album, onOpen, onAdded }: { album: Album; onOpen: (id: string) => void; onAdded: (ids: string[]) => void }) {
+export function PhotosTab({ album, tr, onOpen, onAdded }: { album: Album; tr: Translations; onOpen: (id: string) => void; onAdded: (ids: string[]) => void }) {
   const { t } = useFamily();
   const waiting = album.photos.filter((p) => !p.files.length);
   return (
@@ -123,7 +124,7 @@ export function PhotosTab({ album, onOpen, onAdded }: { album: Album; onOpen: (i
           {waiting.map((p) => (
             <div key={p.id} className="flex items-center gap-3 border-b border-border py-2 last:border-0">
               <button className="min-w-0 flex-1 text-left" onClick={() => onOpen(p.id)}>
-                <span className="line-clamp-2 font-medium leading-snug">{photoName(p, t)}</span>
+                <span className="line-clamp-2 font-medium leading-snug">{photoName(tr.photo(p), t)}</span>
                 {p.taken && <span className="block text-sm text-muted">{treeDateText(p.taken, t)}</span>}
               </button>
               <FilePick className="btn shrink-0 text-sm" disabled={!!album.sending} label={t("Add the image")} onFiles={async (files) => { await album.addPages(p, files); }} />
@@ -131,7 +132,7 @@ export function PhotosTab({ album, onOpen, onAdded }: { album: Album; onOpen: (i
           ))}
         </section>
       )}
-      <PhotoGrid album={album} photos={album.photos.filter((p) => p.files.length)} fields={{}} onOpen={onOpen} onAdded={onAdded} />
+      <PhotoGrid album={album} tr={tr} photos={album.photos.filter((p) => p.files.length)} fields={{}} onOpen={onOpen} onAdded={onAdded} />
     </div>
   );
 }
@@ -140,6 +141,7 @@ export function PhotosTab({ album, onOpen, onAdded }: { album: Album; onOpen: (i
 export function PhotoDetail({
   photo,
   album,
+  tr,
   people,
   stories,
   ix,
@@ -153,6 +155,7 @@ export function PhotoDetail({
 }: {
   photo: TreePhoto;
   album: Album;
+  tr: Translations;
   people: TreePerson[];
   stories: TreeStory[];
   ix: TreeIndex;
@@ -206,7 +209,8 @@ export function PhotoDetail({
       <input className="input" maxLength={max} value={d[k]} onChange={(e) => setD({ ...d, [k]: e.target.value })} />
     </label>
   );
-  const shown = [photo.taken && treeDateText(photo.taken, t), photo.place, photo.source].filter(Boolean).join(" · ");
+  const read = tr.photo(photo); // to read; the form edits photo
+  const shown = [photo.taken && treeDateText(photo.taken, t), photo.place, read.source].filter(Boolean).join(" · ");
 
   return (
     <div className="flex flex-col gap-5">
@@ -229,12 +233,14 @@ export function PhotoDetail({
           />
         )}
         <SendStatus album={album} />
-        {(photo.caption || shown) && (
+        {(read.caption || shown) && (
           <figcaption>
-            {photo.caption && <span className="block whitespace-pre-wrap">{photo.caption}</span>}
+            {read.caption && <span className="block whitespace-pre-wrap">{read.caption}</span>}
             {shown && <span className="block text-sm text-muted">{shown}</span>}
           </figcaption>
         )}
+        <SeeOriginal tr={tr} item={{ kind: "photo", row: photo }} />
+        <TranslatingNote tr={tr} />
       </figure>
       {viewing !== null && <PhotoViewer files={photo.files} start={viewing} title={photoName(photo, t)} thumbs={album.thumbs} onClose={() => setViewing(null)} />}
 
@@ -269,14 +275,14 @@ export function PhotoDetail({
         <h3 className="eyebrow">{t("Stories it illustrates")}</h3>
         {linked.map((s) => (
           <div key={s.id} className="flex min-h-11 items-center justify-between gap-2 rounded-2xl bg-accent-soft pl-4">
-            <span className="min-w-0 truncate text-sm font-medium">{storyPreview(s).title}</span>
+            <span className="min-w-0 truncate text-sm font-medium">{storyPreview(tr.story(s)).title}</span>
             <button className="grid h-11 w-10 shrink-0 place-items-center text-muted" disabled={busy} aria-label={t("Unlink")} onClick={() => doing(album.update(photo.id, { story_ids: photo.story_ids.filter((x) => x !== s.id) }))}>✕</button>
           </div>
         ))}
         {others.length > 0 && (
           <select className="input" value="" disabled={busy} aria-label={t("Link a story…")} onChange={(e) => doing(album.update(photo.id, { story_ids: [...photo.story_ids, e.target.value] }))}>
             <option value="">{t("Link a story…")}</option>
-            {others.map((s) => <option key={s.id} value={s.id}>{storyPreview(s).title}</option>)}
+            {others.map((s) => <option key={s.id} value={s.id}>{storyPreview(tr.story(s)).title}</option>)}
           </select>
         )}
       </section>

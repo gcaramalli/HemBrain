@@ -6,6 +6,7 @@ import { useFamily } from "./family-context";
 import { PortraitCropper } from "./photo-viewer";
 import { PhotoGrid } from "./tree-photos";
 import type { Album } from "./use-album";
+import { SeeOriginal, TranslatingNote, type Translations } from "./use-translations";
 import { dateInput, isDead, kinship, lifespan, linkParent, parseTreeDate, removePerson, setUnion, treeDateText, treeName, type TreeIndex } from "@/lib/family-tree";
 import { fold } from "@/lib/people";
 import { storiesInOrder, storyPreview } from "@/lib/tree-stories";
@@ -54,6 +55,7 @@ export function PersonDetail({
   ix,
   mine,
   album,
+  tr,
   photos,
   paint,
   centered,
@@ -70,6 +72,7 @@ export function PersonDetail({
   ix: TreeIndex;
   mine: string | null; // my own entry, to say what they are to me
   album: Album;
+  tr: Translations;
   photos: Record<string, string>; // portraits
   paint: (id: string) => string | undefined;
   centered: boolean;
@@ -91,8 +94,9 @@ export function PersonDetail({
   const parents = ix.parents(p.id);
   const partners = ix.partners(p.id);
   const stories = data.stories.filter((s) => s.person_ids.includes(p.id));
+  const told = tr.person(p); // to read; the form below edits p
   const facts = [
-    [t("Occupation"), p.occupation],
+    [t("Occupation"), told.occupation],
     [t("Married name"), p.last_name ? p.married_name : null],
     [t("Known as"), p.nickname],
   ].filter(([, v]) => v) as [string, string][];
@@ -129,7 +133,7 @@ export function PersonDetail({
           ) : (
             <>
               <h3 className="mb-2 font-semibold">{t("Which photo for the portrait?")}</h3>
-              <PhotoGrid album={album} photos={theirs.filter((x) => x.files.length)} fields={{ person_ids: [p.id] }} onOpen={setPortrait} onAdded={([first]) => setPortrait(first)} />
+              <PhotoGrid album={album} tr={tr} photos={theirs.filter((x) => x.files.length)} fields={{ person_ids: [p.id] }} onOpen={setPortrait} onAdded={([first]) => setPortrait(first)} />
             </>
           )}
         </section>
@@ -137,11 +141,11 @@ export function PersonDetail({
       {!portrait && (
         <section>
           <h3 className="eyebrow mb-2">{t("Photos")}</h3>
-          <PhotoGrid album={album} photos={theirs} fields={{ person_ids: [p.id] }} onOpen={onPhoto} onAdded={onAdded} />
+          <PhotoGrid album={album} tr={tr} photos={theirs} fields={{ person_ids: [p.id] }} onOpen={onPhoto} onAdded={onAdded} />
         </section>
       )}
 
-      <Stories person={p} stories={stories} album={album} onPhoto={onPhoto} onAdded={onAdded} ix={ix} photos={photos} paint={paint} onOpen={onOpen} onChange={edit} />
+      <Stories person={p} stories={stories} album={album} tr={tr} onPhoto={onPhoto} onAdded={onAdded} ix={ix} photos={photos} paint={paint} onOpen={onOpen} onChange={edit} />
 
       {life.length > 0 && (
         <section>
@@ -171,12 +175,13 @@ export function PersonDetail({
           ))}
         </dl>
       )}
-      {p.notes && <p className="whitespace-pre-wrap">{p.notes}</p>}
+      {told.notes && <p className="whitespace-pre-wrap">{told.notes}</p>}
       {p.to_check && (
         <p className="rounded-2xl bg-accent-soft px-4 py-3 text-sm">
-          <span className="font-semibold">{t("To check:")}</span> {p.to_check}
+          <span className="font-semibold">{t("To check:")}</span> {told.to_check}
         </p>
       )}
+      <SeeOriginal tr={tr} item={{ kind: "person", row: p }} />
 
       <Relatives title={t("Parents")} people={parents} photos={photos} paint={paint} onOpen={onOpen} add={parents.length < 2 ? () => onAdd("parent") : undefined} />
       <Relatives title={t("Step-parents")} people={ix.stepParents(p.id)} photos={photos} paint={paint} onOpen={onOpen} />
@@ -259,10 +264,11 @@ const FOLDED = 5; // stories shown before "all of them"
 
 // Snippets of memory: what it is about, its first words, who tells it and when; a tap unfolds the whole story. One about
 // several people is on each of their pages, with the others' faces to go to them.
-function Stories({ person, stories, album, onPhoto, onAdded, ix, photos, paint, onOpen, onChange }: {
+function Stories({ person, stories, album, tr, onPhoto, onAdded, ix, photos, paint, onOpen, onChange }: {
   person: TreePerson;
   stories: TreeData["stories"];
   album: Album;
+  tr: Translations;
   onPhoto: (id: string) => void;
   onAdded: (ids: string[]) => void;
   ix: TreeIndex;
@@ -283,13 +289,15 @@ function Stories({ person, stories, album, onPhoto, onAdded, ix, photos, paint, 
   return (
     <section className="flex flex-col gap-2.5">
       <h3 className="eyebrow">{t("Stories")}{stories.length > 1 && ` · ${stories.length}`}</h3>
+      <TranslatingNote tr={tr} />
       {(all ? sorted : sorted.slice(0, FOLDED)).map((s) => {
-        const { title, excerpt } = storyPreview(s);
+        const read = tr.story(s);
+        const { title, excerpt } = storyPreview(read);
         const unfolded = open === s.id;
         // Folded: "By Andrée · Around 1936", without what is in brackets.
         const said = (x: string | null) => (unfolded ? x : x?.replace(/\s*\([^)]*\)/g, "").trim());
-        const teller = said(s.told_by);
-        const source = [teller && (byPerson(teller) ? t("By {name}", { name: teller }) : teller), said(s.period)].filter(Boolean).join(" · ");
+        const teller = said(read.told_by);
+        const source = [teller && (byPerson(s.told_by!) ? t("By {name}", { name: teller }) : teller), said(read.period)].filter(Boolean).join(" · ");
         const pictures = album.photos.filter((x) => x.story_ids.includes(s.id));
         const cover = pictures.find((x) => x.files.length)?.files[0].thumb_path;
         const others = s.person_ids.map((id) => ix.byId.get(id)).filter((x): x is TreePerson => !!x && x.id !== person.id);
@@ -319,8 +327,9 @@ function Stories({ person, stories, album, onPhoto, onAdded, ix, photos, paint, 
             </button>
             {unfolded && (
               <div className="flex flex-col gap-3 px-4 pb-4">
-                <p className="whitespace-pre-wrap break-words text-[1.05rem] leading-relaxed">{s.body}</p>
-                <PhotoGrid album={album} photos={pictures} fields={{ person_ids: s.person_ids, story_ids: [s.id] }} onOpen={onPhoto} onAdded={onAdded} />
+                <p className="whitespace-pre-wrap break-words text-[1.05rem] leading-relaxed">{read.body}</p>
+                <SeeOriginal tr={tr} item={{ kind: "story", row: s }} />
+                <PhotoGrid album={album} tr={tr} photos={pictures} fields={{ person_ids: s.person_ids, story_ids: [s.id] }} onOpen={onPhoto} onAdded={onAdded} />
                 {others.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {others.map((x) => (

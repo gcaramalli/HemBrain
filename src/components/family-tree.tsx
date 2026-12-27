@@ -9,6 +9,7 @@ import { useToast } from "./toast";
 import { branchPaint, PersonDetail, PersonForm, TreeFace, type Relation } from "./tree-person";
 import { photoName, PhotoDetail, PhotosTab } from "./tree-photos";
 import { useAlbum, useSigned } from "./use-album";
+import { useTranslations } from "./use-translations";
 import {
   addPerson,
   branchesOf,
@@ -29,6 +30,7 @@ import {
 } from "@/lib/family-tree";
 import { matches } from "@/lib/people";
 import { layoutTree, TILE } from "@/lib/tree-layout";
+import type { Translatable } from "@/lib/tree-translate";
 import type { TreeData, TreePerson } from "@/lib/types";
 
 const TABLES = ["tree_people", "tree_parents", "tree_unions", "tree_stories"];
@@ -65,6 +67,13 @@ export function FamilyTree() {
     try {
       setPicked(localStorage.getItem(focusKey));
     } catch {}
+    // The link Hem gives for a photo still waiting for its image.
+    const photo = new URLSearchParams(window.location.search).get("photo");
+    if (photo) {
+      setTab("photos");
+      setOpen({ photo });
+      window.history.replaceState(null, "", window.location.pathname);
+    }
     load();
     // An answer told to Hem writes several rows: reload once they have all landed.
     let timer: ReturnType<typeof setTimeout>;
@@ -150,6 +159,14 @@ export function FamilyTree() {
   const next = open && "photo" in open ? open.next : undefined;
   const closePhoto = () => setOpen(open && "photo" in open && open.from ? { id: open.from } : null);
   const empty = data && data.people.length === 0;
+  // What is on screen, to read in one's own language.
+  const pictures = album.photos.filter((x) => (photo ? x.id === photo.id : !x.files.length && (current ? x.person_ids.includes(current.id) : tab === "photos")));
+  const onScreen: Translatable[] = [
+    ...tree.stories.filter((s) => (current ? s.person_ids.includes(current.id) : !!photo?.story_ids.includes(s.id))).map((row) => ({ kind: "story" as const, row })),
+    ...pictures.map((row) => ({ kind: "photo" as const, row })),
+    ...tree.people.filter((p) => p.id === current?.id || (tab === "ask" && p.to_check)).map((row) => ({ kind: "person" as const, row })),
+  ];
+  const tr = useTranslations(onScreen);
 
   return (
     <div className="flex flex-col gap-4">
@@ -200,15 +217,15 @@ export function FamilyTree() {
           )}
           {tab === "people" && <PeopleList data={tree} photos={photos} paint={paint} onOpen={(id) => setOpen({ id })} />}
           {tab === "photos" && (
-            <PhotosTab album={album} onOpen={(id) => setOpen({ photo: id })} onAdded={([first, ...next]) => setOpen({ photo: first, next })} />
+            <PhotosTab album={album} tr={tr} onOpen={(id) => setOpen({ photo: id })} onAdded={([first, ...next]) => setOpen({ photo: first, next })} />
           )}
-          {tab === "ask" && <ToAsk data={tree} onOpen={(id) => setOpen({ id })} />}
+          {tab === "ask" && <ToAsk data={{ ...tree, people: tree.people.map(tr.person) }} onOpen={(id) => setOpen({ id })} />}
         </>
       )}
 
-      <Sheet open={!!open && ("add" in open || !!current || !!photo)} onClose={photo ? closePhoto : () => setOpen(null)} title={photo ? photoName(photo, t) : current ? treeName(current) : t("New person")}>
+      <Sheet open={!!open && ("add" in open || !!current || !!photo)} onClose={photo ? closePhoto : () => setOpen(null)} title={photo ? photoName(tr.photo(photo), t) : current ? treeName(current) : t("New person")}>
         {photo && (
-          <PhotoDetail key={photo.id} photo={photo} album={album} people={tree.people} stories={tree.stories} ix={ix} portraits={photos} paint={paint} fresh={!!next} left={next?.length ?? 0} onPerson={(id) => setOpen({ id })} onNext={() => next?.length && setOpen({ ...open, photo: next[0], next: next.slice(1) })} onClose={closePhoto} />
+          <PhotoDetail key={photo.id} photo={photo} album={album} tr={tr} people={tree.people} stories={tree.stories} ix={ix} portraits={photos} paint={paint} fresh={!!next} left={next?.length ?? 0} onPerson={(id) => setOpen({ id })} onNext={() => next?.length && setOpen({ ...open, photo: next[0], next: next.slice(1) })} onClose={closePhoto} />
         )}
         {current && (
           <PersonDetail
@@ -218,6 +235,7 @@ export function FamilyTree() {
             ix={ix}
             mine={mine}
             album={album}
+            tr={tr}
             onPhoto={(id) => setOpen({ photo: id, from: current.id })}
             onAdded={([first, ...next]) => setOpen({ photo: first, from: current.id, next })}
             photos={photos}

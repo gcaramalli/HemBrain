@@ -8,7 +8,7 @@ next steps in `ROADMAP.md`.
 Next.js 16 + Supabase. All data lives in Supabase Postgres; every table is scoped by `family_id` and
 protected by RLS (`private.my_family_id()`, in a schema the API does not expose).
 
-Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, applied; 0037 = share portfolio, to apply; 0038 = family tree, applied; 0039 = link a contact to the family tree, applied; 0040 = photos of the family tree, applied; 0041 = files of the tree's photos, to apply). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
+Supabase project: **Caramalli Familly brain** (`jvzwbguwoafayxmdirnj`, in Jenny's org, eu-west-1). Migrations 0001–0028 are applied (0029–0030 = partner notifications, see `docs/notifications.md`; 0031 = events about several people; 0032 = watchlist, to apply; 0033 = super admin signup push + weekly report, applied; 0034 = travel journal, 0035 = kid off preschool until a date, 0036 = people and memories, applied; 0037 = share portfolio, to apply; 0038 = family tree, applied; 0039 = link a contact to the family tree, applied; 0040 = photos of the family tree, applied; 0041 = files of the tree's photos, applied; 0042 = translations of the family tree, to apply). Sign-up is open (multi-family); joining a family needs an invite code (`invites.code`, link `/signup?invite=…`), see `handle_new_user()` in `0004_dashboard_users_join_invited_family.sql` (accounts created from the Supabase dashboard have no metadata and join the family that invited their email). A user's family = `profiles.family_id`.
 
 ## Adding things for the family
 
@@ -136,9 +136,18 @@ Rules of thumb:
   storage (`useAlbum` in `src/components/use-album.ts`, `src/lib/shrink-photo.ts`; `heic-to` is fetched only by browsers that
   can't read HEIC). Links are signed for 10 minutes and renewed while looked at (`useSigned`). UI: `tree-photos.tsx`,
   full screen and the portrait's circle in `photo-viewer.tsx`; portraits stay a separate 800 px file in `tree_people.photo_path`.
-  Connector: `add_tree_photo` / `get_tree_photos` / `update_tree_photo`. Claude sends files only to connectors of its
-  directory, never to a personal one, so `add_tree_photo` saves the description and returns a one-time link
-  (`upload_key`, 24 h): `/api/tree-photo/<key>` or the public page `/photo/<key>`; after that the image is added in the app.
+  Connector: `add_tree_photo` (one entry per photo, or per document with `pages`) / `get_tree_photos` (`waiting`) /
+  `update_tree_photo` (`new_link`, `portrait`, stories) / `delete_tree_photo` (preview, then `confirm`). Claude sends files only
+  to connectors of its directory, never to a personal one, so the answer carries a secret address (`upload_key`, its expiry
+  in the first 8 hex digits, 24 h) that Claude PUTs the file to when its sandbox may reach the app: `/api/tree-photo/<key>?page=N&of=M`
+  (4.4 MB, no HEIC, a page sent twice counts once; `receivePhoto` in `src/lib/tree-photos.ts`). Otherwise the user opens
+  `/tree?photo=<id>`, signed in, and adds the image there (`/login?next=…` brings them back).
+- `tree_translations` (0042) — the tree's stories, photo captions and notes in the reader's language (`profiles.locale`), beside the
+  original, which is never replaced: one row per item and language, `source_hash` = the text it was made from (another hash =
+  made again), `fields` null = already in that language; a trigger removes them with their item. Only what is on screen is
+  translated, once for the family, by `/api/ai/translate` (metered, feature `translate`; reads the texts under RLS, never from
+  the request). Fields and hash in `src/lib/tree-translate.ts`, `useTranslations` / `SeeOriginal` in
+  `src/components/use-translations.tsx`: show `tr.story(s)` / `tr.photo(p)` / `tr.person(p)`, but edit and save the raw row.
 - `private_boards` / `private_items` — each account's private space (top of the Me tab, `src/components/private-space.tsx`): tiles that are a
   list, a note or gift ideas (`private_items.person` / `occasion`, grouped by person; tiles show no content preview), RLS on `profile_id = auth.uid()` so nobody else sees them, not even the admin. Not exposed through the
   connector on purpose (it uses the service role and speaks for the whole family).
