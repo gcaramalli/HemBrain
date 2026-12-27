@@ -1352,7 +1352,7 @@ export const sv: Record<string, string> = {
   "Children": "Barn",
   "Couple removed": "Paret borttaget",
   "Remove from the tree": "Ta bort från trädet",
-  "Stories": "Berättelser",
+  "Stories": "Minnen",
   "Told by {name}": "Berättat av {name}",
   "A story, a memory, how they met…": "En berättelse, ett minne, hur de träffades…",
   "Told by": "Berättat av",
@@ -1457,4 +1457,6 @@ export const sv: Record<string, string> = {
   "This link has been used or is too old": "Länken är använd eller för gammal",
   "Ask Hem for a new one.": "Be Hem om en ny.",
   "Open the family tree": "Öppna släktträdet",
+  "See all {n} stories": "Visa alla {n} minnen",
+  "Show fewer": "Visa färre",
 };
