@@ -1353,7 +1353,6 @@ export const sv: Record<string, string> = {
   "Couple removed": "Paret borttaget",
   "Remove from the tree": "Ta bort från trädet",
   "Stories": "Minnen",
-  "Told by {name}": "Berättat av {name}",
   "A story, a memory, how they met…": "En berättelse, ett minne, hur de träffades…",
   "Told by": "Berättat av",
   "Write the date as 1932, 05/1932, 14/05/1932 or ~1932.": "Skriv datumet som 1932, 05/1932, 14/05/1932 eller ~1932.",
@@ -1459,4 +1458,6 @@ export const sv: Record<string, string> = {
   "Open the family tree": "Öppna släktträdet",
   "See all {n} stories": "Visa alla {n} minnen",
   "Show fewer": "Visa färre",
+  "By {name}": "Av {name}",
+  "Written down on {date}": "Nedtecknat {date}",
 };

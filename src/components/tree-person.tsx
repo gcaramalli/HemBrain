@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useFamily } from "./family-context";
 import { PhotoGrid, type Album } from "./tree-photos";
 import { dateInput, isDead, kinship, lifespan, linkParent, parseTreeDate, removePerson, setUnion, treeDateText, treeName, type TreeIndex } from "@/lib/family-tree";
+import { fold } from "@/lib/people";
 import { storiesInOrder, storyPreview } from "@/lib/tree-stories";
 import { shrinkPhoto, UnreadablePhoto } from "@/lib/shrink-photo";
 import type { TreeData, TreePerson, TreeUnion } from "@/lib/types";
@@ -245,7 +246,7 @@ function Relatives({ title, people, photos, paint, onOpen, add }: { title: strin
 
 const FOLDED = 5; // stories shown before "all of them"
 
-// Snippets of memory: a title, when, the first lines; a tap unfolds the whole story. One about
+// Snippets of memory: what it is about, its first words, who tells it and when; a tap unfolds the whole story. One about
 // several people is on each of their pages, with the others' faces to go to them.
 function Stories({ person, stories, ix, photos, paint, onOpen, onChange }: {
   person: TreePerson;
@@ -263,28 +264,38 @@ function Stories({ person, stories, ix, photos, paint, onOpen, onChange }: {
   const [by, setBy] = useState("");
   const color = paint(person.id) ?? "var(--muted)";
   const sorted = storiesInOrder(stories);
+  // Someone of the family, or a document ("Military record")?
+  const byPerson = (teller: string) => [...ix.byId.values()].some((x) => !!x.first_names && fold(teller).split(/[\s,]+/)[0] === fold(x.first_names).split(/\s+/)[0]);
   return (
     <section className="flex flex-col gap-2.5">
       <h3 className="eyebrow">{t("Stories")}{stories.length > 1 && ` · ${stories.length}`}</h3>
       {(all ? sorted : sorted.slice(0, FOLDED)).map((s) => {
         const { title, excerpt } = storyPreview(s);
         const unfolded = open === s.id;
+        // Folded: "By Andrée · Around 1936", without what is in brackets.
+        const said = (x: string | null) => (unfolded ? x : x?.replace(/\s*\([^)]*\)/g, "").trim());
+        const teller = said(s.told_by);
+        const source = [teller && (byPerson(teller) ? t("By {name}", { name: teller }) : teller), said(s.period)].filter(Boolean).join(" · ");
         const others = s.person_ids.map((id) => ix.byId.get(id)).filter((x): x is TreePerson => !!x && x.id !== person.id);
         return (
           <article key={s.id} className="overflow-hidden rounded-2xl" style={{ background: `color-mix(in srgb, ${color} 13%, var(--surface))` }}>
-            <button className="flex w-full items-start gap-3 px-4 py-3 text-left" aria-expanded={unfolded} onClick={() => setOpen(unfolded ? null : s.id)}>
-              <span className="min-w-0 flex-1">
-                {s.period && <span className="block text-xs font-medium text-muted">{s.period}</span>}
-                <span className="block font-semibold leading-snug">{title}</span>
-                {!unfolded && excerpt && <span className="mt-0.5 line-clamp-2 text-sm leading-snug text-muted">{excerpt}</span>}
+            <button className="flex w-full flex-col px-4 py-3 text-left" aria-expanded={unfolded} onClick={() => setOpen(unfolded ? null : s.id)}>
+              <span className="flex w-full items-start gap-3">
+                <span className={`min-w-0 flex-1 font-semibold leading-snug ${unfolded ? "" : "line-clamp-2"}`}>{title}</span>
+                <ChevronDown aria-hidden size={18} className={`mt-0.5 shrink-0 text-muted transition-transform motion-reduce:transition-none ${unfolded ? "rotate-180" : ""}`} />
               </span>
-              {!unfolded && others.length > 0 && (
-                <span aria-hidden className="flex shrink-0 -space-x-2 pt-0.5">
-                  {others.slice(0, 3).map((x) => <TreeFace key={x.id} person={x} url={x.photo_path ? photos[x.photo_path] : undefined} color={paint(x.id)} size={28} />)}
-                  {others.length > 3 && <span className="grid h-7 w-7 place-items-center rounded-full bg-surface text-xs font-semibold">+{others.length - 3}</span>}
+              {!unfolded && excerpt && <span className="w-full truncate text-[0.95rem]">{excerpt}</span>}
+              {(source || (!unfolded && others.length > 0)) && (
+                <span className="mt-1 flex min-h-6 w-full items-center gap-3 text-sm text-muted">
+                  <span className={`min-w-0 flex-1 ${unfolded ? "" : "truncate"}`}>{source}</span>
+                  {!unfolded && others.length > 0 && (
+                    <span aria-hidden className="flex shrink-0 -space-x-1.5">
+                      {others.slice(0, 3).map((x) => <TreeFace key={x.id} person={x} url={x.photo_path ? photos[x.photo_path] : undefined} color={paint(x.id)} size={24} />)}
+                      {others.length > 3 && <span className="grid h-6 min-w-6 place-items-center rounded-full bg-surface px-1 text-xs font-semibold">+{others.length - 3}</span>}
+                    </span>
+                  )}
                 </span>
               )}
-              <ChevronDown aria-hidden size={18} className={`mt-1 shrink-0 text-muted transition-transform motion-reduce:transition-none ${unfolded ? "rotate-180" : ""}`} />
             </button>
             {unfolded && (
               <div className="flex flex-col gap-3 px-4 pb-4">
@@ -300,7 +311,7 @@ function Stories({ person, stories, ix, photos, paint, onOpen, onChange }: {
                   </div>
                 )}
                 <div className="flex items-center justify-between gap-3 text-sm text-muted">
-                  <span>{s.told_by && t("Told by {name}", { name: s.told_by })}{s.told_by && s.told_on ? `, ${treeDateText(s.told_on, t)}` : ""}</span>
+                  <span>{s.told_on && t("Written down on {date}", { date: treeDateText(s.told_on, t) })}</span>
                   <button className="min-h-11 shrink-0 px-1 text-danger" onClick={() => onChange((d) => void (d.stories = d.stories.filter((x) => x.id !== s.id)), t("Deleted"))}>{t("Delete")}</button>
                 </div>
               </div>

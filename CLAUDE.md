@@ -121,7 +121,7 @@ Rules of thumb:
   counter) and **the whole family** (everyone related; "+n" = relatives not drawn). It opens on the
   whole drawing (faces and first names; names and years once zoomed past `FAR`). Colours = `branchesOf()`: one per grandparent of
   the kid (`--branch-0…3`, father's side cool, mother's warm), the same whoever is in the middle; chips above jump to each
-  grandparent. A person's sheet: portrait, photos, stories (folded to a title, when and two lines, in the order of a life, `src/lib/tree-stories.ts`; the others in a story show as faces), then a timeline of their own dates. Portraits in the private
+  grandparent. A person's sheet: portrait, photos, stories (folded to a title, one line, who tells it and when, in the order of a life, `src/lib/tree-stories.ts`; the others in a story show as faces), then a timeline of their own dates. Portraits in the private
   `tree` bucket at `<family_id>/<person_id>/`. Connector: `get_family_tree` (`line` / `root` / `side` / `through` = the
   direct line, `interviewee` = whose questions), `update_family_tree` (one interview answer = one
   call, refused as a whole when a name is ambiguous), `fix_family_tree` (merge, unlink, remove, stories).

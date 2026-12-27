@@ -1353,7 +1353,6 @@ export const fr: Record<string, string> = {
   "Couple removed": "Couple retiré",
   "Remove from the tree": "Retirer de l'arbre",
   "Stories": "Souvenirs",
-  "Told by {name}": "Raconté par {name}",
   "A story, a memory, how they met…": "Une histoire, un souvenir, leur rencontre…",
   "Told by": "Raconté par",
   "Write the date as 1932, 05/1932, 14/05/1932 or ~1932.": "Écris la date comme 1932, 05/1932, 14/05/1932 ou ~1932.",
@@ -1459,4 +1458,6 @@ export const fr: Record<string, string> = {
   "Open the family tree": "Ouvrir l'arbre de famille",
   "See all {n} stories": "Voir les {n} souvenirs",
   "Show fewer": "Réduire",
+  "By {name}": "Par {name}",
+  "Written down on {date}": "Noté le {date}",
 };
