@@ -1479,4 +1479,11 @@ export const sv: Record<string, string> = {
   "Add pages": "Lägg till sidor",
   "Delete this document": "Ta bort dokumentet",
   "It is over 25 MB.": "Den är större än 25 MB.",
+  "This month's AI budget is used up: the rest stays in the original language.": "Månadens AI-budget är slut: resten visas på originalspråket.",
+  "Hem couldn't translate everything. The original is shown.": "Hem kunde inte översätta allt. Originalet visas.",
+  "Original text": "Originaltext",
+  "Translated by Hem": "Översatt av Hem",
+  "See the translation": "Visa översättningen",
+  "See the original": "Visa originalet",
+  "Hem is translating…": "Hem översätter…",
 };

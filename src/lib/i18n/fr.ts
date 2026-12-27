@@ -1479,4 +1479,11 @@ export const fr: Record<string, string> = {
   "Add pages": "Ajouter des pages",
   "Delete this document": "Supprimer ce document",
   "It is over 25 MB.": "Elle dépasse 25 Mo.",
+  "This month's AI budget is used up: the rest stays in the original language.": "Le budget IA du mois est épuisé : le reste s'affiche dans la langue d'origine.",
+  "Hem couldn't translate everything. The original is shown.": "Hem n'a pas pu tout traduire. L'original s'affiche.",
+  "Original text": "Texte d'origine",
+  "Translated by Hem": "Traduit par Hem",
+  "See the translation": "Voir la traduction",
+  "See the original": "Voir l'original",
+  "Hem is translating…": "Hem traduit…",
 };
