@@ -41,7 +41,10 @@ export async function receivePhoto(key: string, file: Buffer): Promise<"ok" | "g
     const { error } = await bucket.upload(path, body, { contentType: "image/jpeg", upsert: true });
     if (error) throw error;
   };
-  await Promise.all([put(treePhotoPath(photo.family_id, photo.id), sizes[0]), put(treePhotoPath(photo.family_id, photo.id, true), sizes[1])]);
+  const paths = { screen_path: treePhotoPath(photo.family_id, photo.id), thumb_path: treePhotoPath(photo.family_id, photo.id, true) };
+  await Promise.all([put(paths.screen_path, sizes[0]), put(paths.thumb_path, sizes[1])]);
+  const listed = await db.from("tree_photo_files").insert({ family_id: photo.family_id, photo_id: photo.id, ...paths });
+  if (listed.error) throw listed.error;
   const { error } = await db.from("tree_photos").update({ upload_key: null }).eq("id", photo.id).eq("family_id", photo.family_id);
   if (error) throw error;
 

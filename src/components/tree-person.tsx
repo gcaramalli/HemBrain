@@ -3,11 +3,12 @@
 import { Camera, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { useFamily } from "./family-context";
-import { PhotoGrid, type Album } from "./tree-photos";
+import { PortraitCropper } from "./photo-viewer";
+import { PhotoGrid } from "./tree-photos";
+import type { Album } from "./use-album";
 import { dateInput, isDead, kinship, lifespan, linkParent, parseTreeDate, removePerson, setUnion, treeDateText, treeName, type TreeIndex } from "@/lib/family-tree";
 import { fold } from "@/lib/people";
 import { storiesInOrder, storyPreview } from "@/lib/tree-stories";
-import { shrinkPhoto, UnreadablePhoto } from "@/lib/shrink-photo";
 import type { TreeData, TreePerson, TreeUnion } from "@/lib/types";
 
 export type Relation = "parent" | "mother" | "father" | "partner" | "child" | "sibling" | "alone";
@@ -58,6 +59,7 @@ export function PersonDetail({
   centered,
   onOpen,
   onPhoto,
+  onAdded,
   onCenter,
   onAdd,
   onChange,
@@ -73,14 +75,18 @@ export function PersonDetail({
   centered: boolean;
   onOpen: (id: string) => void;
   onPhoto: (id: string) => void;
+  onAdded: (ids: string[]) => void; // photos just sent, to describe
   onCenter: () => void;
   onAdd: (rel: Relation) => void;
   onChange: Change;
   onClose: () => void;
 }) {
   const { supabase, family, t } = useFamily();
-  const [busy, setBusy] = useState(false);
+  // Choosing the portrait: true = which photo, an id = framing the face in it.
+  const [portrait, setPortrait] = useState<boolean | string>(false);
   const [error, setError] = useState<string | null>(null);
+  const theirs = album.photos.filter((x) => x.person_ids.includes(p.id));
+  const framing = theirs.find((x) => x.id === portrait)?.files[0];
   const kin = mine ? kinship(ix, p.id, mine) : null;
   const parents = ix.parents(p.id);
   const partners = ix.partners(p.id);
@@ -92,21 +98,14 @@ export function PersonDetail({
   ].filter(([, v]) => v) as [string, string][];
   const life = lifeEvents(p, ix, t);
 
-  async function savePhoto(file: File | undefined) {
-    if (!file) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const path = `${family.id}/${p.id}/${crypto.randomUUID()}.jpg`;
-      const up = await supabase.storage.from("tree").upload(path, (await shrinkPhoto(file, 800))[0], { contentType: "image/jpeg" });
-      if (up.error) throw up.error;
-      const problem = await onChange((d) => void (d.people.find((x) => x.id === p.id)!.photo_path = path));
-      await supabase.storage.from("tree").remove(problem ? [path] : p.photo_path ? [p.photo_path] : []);
-      if (problem) setError(problem);
-    } catch (e) {
-      setError(e instanceof UnreadablePhoto ? t("This photo can't be read. Try another one, or a JPEG.") : `${t("The photo couldn't be sent.")} ${(e as Error).message}`);
-    }
-    setBusy(false);
+  async function savePortrait(face: Blob) {
+    const path = `${family.id}/${p.id}/${crypto.randomUUID()}.jpg`;
+    const up = await supabase.storage.from("tree").upload(path, face, { contentType: "image/jpeg" });
+    if (up.error) throw up.error;
+    const problem = await onChange((d) => void (d.people.find((x) => x.id === p.id)!.photo_path = path));
+    await supabase.storage.from("tree").remove(problem ? [path] : p.photo_path ? [p.photo_path] : []);
+    if (problem) throw new Error(problem);
+    setPortrait(false);
   }
 
   const edit = (fn: (d: TreeData) => void, undo?: string) => onChange(fn, undo).then(setError);
@@ -114,23 +113,35 @@ export function PersonDetail({
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col items-center gap-3 text-center">
-        <label className="relative cursor-pointer" aria-label={t("Change the photo")}>
+        <button className="relative" aria-label={t("Change the photo")} aria-expanded={!!portrait} onClick={() => setPortrait(!portrait)}>
           <TreeFace person={p} url={p.photo_path ? photos[p.photo_path] : undefined} color={paint(p.id)} size={132} />
           <span className="absolute bottom-0 right-0 grid h-9 w-9 place-items-center rounded-full border-2 border-surface bg-foreground text-background"><Camera size={16} /></span>
-          <input type="file" accept="image/*" className="sr-only" disabled={busy} onChange={(e) => savePhoto(e.target.files?.[0])} />
-        </label>
+        </button>
         <p className="text-muted">{[kin && t(kin), lifespan(p)].filter(Boolean).join(" · ")}</p>
-        {busy && <p className="text-sm text-muted">{t("Saving…")}</p>}
         {!centered && <button className="btn" onClick={onCenter}>{t("See the tree from here")}</button>}
       </div>
       {error && <p className="text-sm text-danger">{error}</p>}
 
-      <section>
-        <h3 className="eyebrow mb-2">{t("Photos")}</h3>
-        <PhotoGrid album={album} photos={album.photos.filter((x) => x.person_ids.includes(p.id))} people={[p.id]} onOpen={onPhoto} />
-      </section>
+      {portrait && (
+        <section className="rounded-2xl border border-border p-4">
+          {framing ? (
+            <PortraitCropper file={framing} onSave={savePortrait} onCancel={() => setPortrait(true)} />
+          ) : (
+            <>
+              <h3 className="mb-2 font-semibold">{t("Which photo for the portrait?")}</h3>
+              <PhotoGrid album={album} photos={theirs.filter((x) => x.files.length)} fields={{ person_ids: [p.id] }} onOpen={setPortrait} onAdded={([first]) => setPortrait(first)} />
+            </>
+          )}
+        </section>
+      )}
+      {!portrait && (
+        <section>
+          <h3 className="eyebrow mb-2">{t("Photos")}</h3>
+          <PhotoGrid album={album} photos={theirs} fields={{ person_ids: [p.id] }} onOpen={onPhoto} onAdded={onAdded} />
+        </section>
+      )}
 
-      <Stories person={p} stories={stories} ix={ix} photos={photos} paint={paint} onOpen={onOpen} onChange={edit} />
+      <Stories person={p} stories={stories} album={album} onPhoto={onPhoto} onAdded={onAdded} ix={ix} photos={photos} paint={paint} onOpen={onOpen} onChange={edit} />
 
       {life.length > 0 && (
         <section>
@@ -248,9 +259,12 @@ const FOLDED = 5; // stories shown before "all of them"
 
 // Snippets of memory: what it is about, its first words, who tells it and when; a tap unfolds the whole story. One about
 // several people is on each of their pages, with the others' faces to go to them.
-function Stories({ person, stories, ix, photos, paint, onOpen, onChange }: {
+function Stories({ person, stories, album, onPhoto, onAdded, ix, photos, paint, onOpen, onChange }: {
   person: TreePerson;
   stories: TreeData["stories"];
+  album: Album;
+  onPhoto: (id: string) => void;
+  onAdded: (ids: string[]) => void;
   ix: TreeIndex;
   photos: Record<string, string>;
   paint: (id: string) => string | undefined;
@@ -276,10 +290,15 @@ function Stories({ person, stories, ix, photos, paint, onOpen, onChange }: {
         const said = (x: string | null) => (unfolded ? x : x?.replace(/\s*\([^)]*\)/g, "").trim());
         const teller = said(s.told_by);
         const source = [teller && (byPerson(teller) ? t("By {name}", { name: teller }) : teller), said(s.period)].filter(Boolean).join(" · ");
+        const pictures = album.photos.filter((x) => x.story_ids.includes(s.id));
+        const cover = pictures.find((x) => x.files.length)?.files[0].thumb_path;
         const others = s.person_ids.map((id) => ix.byId.get(id)).filter((x): x is TreePerson => !!x && x.id !== person.id);
         return (
           <article key={s.id} className="overflow-hidden rounded-2xl" style={{ background: `color-mix(in srgb, ${color} 13%, var(--surface))` }}>
-            <button className="flex w-full flex-col px-4 py-3 text-left" aria-expanded={unfolded} onClick={() => setOpen(unfolded ? null : s.id)}>
+            <button className="flex w-full items-center text-left" aria-expanded={unfolded} onClick={() => setOpen(unfolded ? null : s.id)}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed link, nothing to optimise */}
+              {!unfolded && cover && album.thumbs[cover] && <img src={album.thumbs[cover]} alt="" className="w-24 shrink-0 self-stretch object-cover" />}
+              <span className="flex min-w-0 flex-1 flex-col px-4 py-3">
               <span className="flex w-full items-start gap-3">
                 <span className={`min-w-0 flex-1 font-semibold leading-snug ${unfolded ? "" : "line-clamp-2"}`}>{title}</span>
                 <ChevronDown aria-hidden size={18} className={`mt-0.5 shrink-0 text-muted transition-transform motion-reduce:transition-none ${unfolded ? "rotate-180" : ""}`} />
@@ -296,10 +315,12 @@ function Stories({ person, stories, ix, photos, paint, onOpen, onChange }: {
                   )}
                 </span>
               )}
+              </span>
             </button>
             {unfolded && (
               <div className="flex flex-col gap-3 px-4 pb-4">
                 <p className="whitespace-pre-wrap break-words text-[1.05rem] leading-relaxed">{s.body}</p>
+                <PhotoGrid album={album} photos={pictures} fields={{ person_ids: s.person_ids, story_ids: [s.id] }} onOpen={onPhoto} onAdded={onAdded} />
                 {others.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {others.map((x) => (

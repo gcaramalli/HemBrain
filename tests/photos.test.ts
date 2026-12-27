@@ -22,7 +22,12 @@ beforeEach(async () => {
   };
   await call("update_family_tree", FAMILY_INPUT);
 });
-const arrive = () => db.tree_photos.forEach((p) => (p.upload_key = null)); // what the upload does
+// What the upload does.
+const arrive = () =>
+  db.tree_photos.forEach((p) => {
+    p.upload_key = null;
+    (db.tree_photo_files ??= []).push({ id: crypto.randomUUID(), family_id: FAMILY, photo_id: p.id, position: 0, screen_path: `${FAMILY}/photos/${p.id}.jpg` });
+  });
 
 test("a photo waits for its file, then shows for everyone in it", async () => {
   const people = ["Henri Roche", treeId("Odette", "Vial")];
@@ -34,7 +39,7 @@ test("a photo waits for its file, then shows for everyone in it", async () => {
   for (const person of people) {
     const [p] = (await call("get_tree_photos", { person })).photos;
     assert.equal(p.caption, "Le mariage");
-    assert.ok(p.see.includes(`${FAMILY}/photos/${r.photo_id}.jpg`));
+    assert.ok(p.see[0].includes(`${FAMILY}/photos/${r.photo_id}.jpg`));
     assert.equal((await call("get_family_tree", { name: person })).photos[0].with.length, 1);
   }
   assert.equal((await call("get_tree_photos", { person: "Renée Pascal" })).total, 0);
@@ -73,9 +78,9 @@ test("merging two entries carries the photo tags over, without doubling them", a
   assert.deepEqual(db.tree_photos[0].person_ids, [keep]);
 });
 
-test("a link nobody used is dropped after a day", async () => {
+test("a photo described long ago still waits for its image", async () => {
   await call("add_tree_photo", { caption: "vieux" });
   db.tree_photos[0].created_at = "2020-01-01";
   await call("add_tree_photo", { caption: "neuf" });
-  assert.deepEqual(db.tree_photos.map((p) => p.caption), ["neuf"]);
+  assert.deepEqual(db.tree_photos.map((p) => p.caption), ["vieux", "neuf"]);
 });
