@@ -1352,8 +1352,7 @@ export const fr: Record<string, string> = {
   "Children": "Enfants",
   "Couple removed": "Couple retiré",
   "Remove from the tree": "Retirer de l'arbre",
-  "Stories": "Histoires",
-  "Told by {name}": "Raconté par {name}",
+  "Stories": "Souvenirs",
   "A story, a memory, how they met…": "Une histoire, un souvenir, leur rencontre…",
   "Told by": "Raconté par",
   "Write the date as 1932, 05/1932, 14/05/1932 or ~1932.": "Écris la date comme 1932, 05/1932, 14/05/1932 ou ~1932.",
@@ -1457,4 +1456,8 @@ export const fr: Record<string, string> = {
   "This link has been used or is too old": "Ce lien a déjà servi, ou il est trop ancien",
   "Ask Hem for a new one.": "Demande un nouveau lien à Hem.",
   "Open the family tree": "Ouvrir l'arbre de famille",
+  "See all {n} stories": "Voir les {n} souvenirs",
+  "Show fewer": "Réduire",
+  "By {name}": "Par {name}",
+  "Written down on {date}": "Noté le {date}",
 };
